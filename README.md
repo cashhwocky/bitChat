@@ -24,3 +24,6 @@ Talk to V supports alternating speech turns with Android speech recognition and 
 
 ## Vee system assistant
 Select bitChat under Android's default assistant apps. The ACTION_ASSIST activity uses the same local model and voice preferences, with a translucent glass panel, typed fallback and explicit phone actions. The old Vee recognition-service stub is deliberately not installed. Power-button gesture support depends on the ROM. Voice input still requires a functioning Android recognition provider and speech output requires an installed offline voice.
+
+## Experimental 1.1 preview
+Separate install (com.bitdroid.chat.preview); stable chat history/models remain in the stable app and are not migrated. Gemma 4 E2B uses LiteRT-LM CPU, pinned public download with checksum and text/image inference probes. Research explicitly opts in to Wikipedia and MusicBrainz queries; it displays retrieved excerpts and source links, not a comprehensive web search. Memory is user-editable local notes. PDF extraction is limited to 12 pages on Android 15+, text files to 12,000 characters; model context is further bounded. No paid key. Device and CI compatibility remain experimental.
