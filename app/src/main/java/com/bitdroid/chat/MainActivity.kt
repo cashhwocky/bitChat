@@ -1,6 +1,21 @@
 package com.bitdroid.chat
 
 import android.os.Bundle
+import android.animation.ValueAnimator
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -67,6 +82,8 @@ fun ChatApp(context:Context) {
     var current by remember { mutableStateOf(chats.firstOrNull()?.id ?: UUID.randomUUID().toString()) }
     var page by remember { mutableStateOf("chat") }
     var theme by remember { mutableStateOf(store.prefs.getString("theme","System") ?: "System") }
+    var effects by remember { mutableStateOf(store.prefs.getBoolean("effects",true)) }
+    val motion=effects && ValueAnimator.areAnimatorsEnabled()
     var modelId by remember { mutableStateOf(store.prefs.getString("model","int4") ?: "int4") }
     var accepted by remember { mutableStateOf(store.prefs.getBoolean("terms",false)) }
     var saveHistory by remember { mutableStateOf(store.prefs.getBoolean("save",true)) }
@@ -139,19 +156,27 @@ fun ChatApp(context:Context) {
                 if(page=="chat") Column(Modifier.imePadding().navigationBarsPadding().padding(12.dp)) {
                     if(!ready) TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
                     if(error.isNotBlank()) Text(error,color=palette.error,modifier=Modifier.padding(8.dp))
-                    Surface(shape=RoundedCornerShape(28.dp),color=palette.surfaceVariant) {
+                    Surface(shape=RoundedCornerShape(28.dp),color=palette.surfaceVariant,
+                        modifier=Modifier.fillMaxWidth().shadow(6.dp,RoundedCornerShape(28.dp)).border(1.dp,auroraBrush(motion && (busy || input.isNotBlank()),dark),RoundedCornerShape(28.dp))) {
                         Row(Modifier.padding(8.dp),verticalAlignment=Alignment.Bottom) {
                             TextField(value=input,onValueChange={input=it},modifier=Modifier.weight(1f),placeholder={Text("Ask anything")},enabled=!busy,maxLines=5,
                                 colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,disabledContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
-                            FilledIconButton(onClick={send()},enabled=input.isNotBlank()&&!busy) {Icon(Icons.Default.ArrowUpward,"Send")}
+                            val canSend=input.isNotBlank()&&!busy
+                            Box(Modifier.size(48.dp).clip(RoundedCornerShape(22.dp)).background(if(canSend) auroraBrush(motion,dark) else Brush.linearGradient(listOf(palette.surface,palette.surface))),
+                                contentAlignment=Alignment.Center) {
+                                IconButton(onClick={send()},enabled=canSend) {Icon(Icons.Default.ArrowUpward,"Send",tint=if(canSend) Color(0xff101625) else palette.onSurfaceVariant)}
+                            }
                         }
                     }
                     Text("Runs on your device · AI can make mistakes",fontSize=11.sp,color=palette.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp))
                 }
             }
         ) { padding ->
-            when(page) {
-                "history" -> Column(Modifier.padding(padding).padding(16.dp)) {
+            Box(Modifier.padding(padding).fillMaxSize()) {
+            AuroraBackdrop(motion,dark,Modifier.matchParentSize())
+            Crossfade(targetState=page,animationSpec=tween(if(motion) 240 else 0),label="Page") { screen ->
+            when(screen) {
+                "history" -> Column(Modifier.fillMaxSize().padding(16.dp)) {
                     OutlinedTextField(search,{search=it},Modifier.fillMaxWidth(),placeholder={Text("Search chats")},leadingIcon={Icon(Icons.Default.Search,"Search")},singleLine=true,shape=RoundedCornerShape(18.dp))
                     Spacer(Modifier.height(12.dp))
                     LazyColumn {
@@ -166,9 +191,12 @@ fun ChatApp(context:Context) {
                         if(chats.isEmpty()) item {Text("Your conversations will appear here.",Modifier.padding(16.dp))}
                     }
                 }
-                "settings" -> Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-                    Text("Make it yours",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
-                    Text("Local models, appearance and privacy",color=palette.onSurfaceVariant)
+                "settings" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        AuroraOrb(motion,dark,Modifier.size(62.dp))
+                        Column {Text("Make it yours",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
+                            Text("Local models, appearance and privacy",color=palette.onSurfaceVariant)}
+                    }
                     Spacer(Modifier.height(24.dp))
                     Text("AI models",fontWeight=FontWeight.SemiBold,fontSize=18.sp)
                     Text("Both variants use the same Gemma 3 architecture. A model must pass a real inference test before use.",fontSize=13.sp)
@@ -201,6 +229,10 @@ fun ChatApp(context:Context) {
                     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         listOf("System","Light","Dark").forEach {t->FilterChip(selected=theme==t,onClick={theme=t;store.prefs.edit().putString("theme",t).apply()},label={Text(t)})}
                     }
+                    Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {Text("Animated effects");Text("Aurora colors, transitions and thinking animation",fontSize=12.sp,color=palette.onSurfaceVariant)}
+                        Switch(checked=effects,onCheckedChange={effects=it;store.prefs.edit().putBoolean("effects",it).apply()})
+                    }
                     Spacer(Modifier.height(24.dp))
                     Text("Privacy and history",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -212,20 +244,23 @@ fun ChatApp(context:Context) {
                     Text("bitChat · MediaPipe LLM Inference · CPU · No cloud account required")
                     TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/cashhwocky/bitChat")))}) {Text("View source on GitHub")}
                 }
-                else -> Box(Modifier.padding(padding).fillMaxSize()) {
+                else -> Box(Modifier.fillMaxSize()) {
                     if(chat.messages.isEmpty() && !busy) Column(Modifier.align(Alignment.Center).padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.AutoAwesome,null,Modifier.size(44.dp),tint=palette.primary)
+                        AuroraOrb(motion,dark,Modifier.size(112.dp))
                         Spacer(Modifier.height(18.dp))
-                        Text("How can I help?",fontSize=32.sp,fontWeight=FontWeight.SemiBold)
+                        Text("How can I help?",fontSize=32.sp,fontWeight=FontWeight.SemiBold,color=palette.onSurface)
                         Text(if(ready) "A little intelligence, right on your phone." else "Set up Gemma to start chatting.",color=palette.onSurfaceVariant)
                         Spacer(Modifier.height(20.dp))
                         listOf("Explain a concept","Help me write something","Brainstorm app ideas").forEach {suggestion->
                             OutlinedButton(onClick={input=suggestion},shape=RoundedCornerShape(20.dp)) {Text(suggestion)}
                         }
                     } else LazyColumn(state=listState,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
-                        items(chat.messages) {m->
-                            Column(Modifier.fillMaxWidth(),horizontalAlignment=if(m.user) Alignment.End else Alignment.Start) {
-                                if(!m.user) Text(m.model,fontSize=11.sp,color=palette.primary,modifier=Modifier.padding(bottom=6.dp))
+                        itemsIndexed(chat.messages,key={index,_->chat.id+"-"+index}) {_,m->
+                            Column(Modifier.animateItem(fadeInSpec=if(motion)tween(280) else null,placementSpec=null,fadeOutSpec=null).fillMaxWidth(),horizontalAlignment=if(m.user) Alignment.End else Alignment.Start) {
+                                if(!m.user) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp),modifier=Modifier.padding(bottom=6.dp)) {
+                                    Box(Modifier.size(19.dp).clip(RoundedCornerShape(7.dp)).background(auroraBrush(false,dark)),contentAlignment=Alignment.Center) {Icon(Icons.Default.AutoAwesome,null,Modifier.size(12.dp),tint=Color(0xff151A2A))}
+                                    Text(m.model,fontSize=11.sp,color=palette.primary)
+                                }
                                 Surface(color=if(m.user) palette.surfaceVariant else Color.Transparent,shape=RoundedCornerShape(22.dp)) {
                                     androidx.compose.foundation.text.selection.SelectionContainer {
                                         Text(m.text,Modifier.widthIn(max=if(m.user) 320.dp else 600.dp).padding(if(m.user) 14.dp else 2.dp),fontSize=16.sp,lineHeight=24.sp)
@@ -234,9 +269,20 @@ fun ChatApp(context:Context) {
                                 if(!m.user) TextButton(onClick={clipboard.setText(AnnotatedString(m.text))}) {Icon(Icons.Default.ContentCopy,null,Modifier.size(15.dp));Spacer(Modifier.width(6.dp));Text("Copy")}
                             }
                         }
-                        if(busy) item {Column {Text(model.title,fontSize=11.sp,color=palette.primary);Text(live.ifBlank {status.ifBlank{"Thinking…"}},fontSize=16.sp,lineHeight=24.sp)}}
+                        if(busy) item(key="generating") {
+                            Column {
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                                    AuroraOrb(motion,dark,Modifier.size(38.dp))
+                                    Column {Text(model.title,fontSize=11.sp,color=palette.primary);Text(if(live.isBlank()) "Thinking…" else "Generating response",fontSize=12.sp,color=palette.onSurfaceVariant)}
+                                }
+                                if(live.isBlank()) AuroraThinking(motion,dark,Modifier.padding(top=8.dp).size(64.dp,18.dp))
+                                else Text(live,fontSize=16.sp,lineHeight=24.sp,modifier=Modifier.padding(top=8.dp))
+                            }
+                        }
                     }
                 }
+            }
+            }
             }
         }
         if(pick) AlertDialog(onDismissRequest={pick=false},title={Text("Choose a model")},text={Column {
@@ -244,5 +290,75 @@ fun ChatApp(context:Context) {
         }},confirmButton={TextButton(onClick={pick=false}){Text("Done")}})
         if(clear) AlertDialog(onDismissRequest={clear=false},title={Text("Clear all chats?")},text={Text("This permanently removes saved conversations from this device.")},confirmButton={TextButton(onClick={persist(emptyList());store.save(emptyList());newChat();clear=false}){Text("Clear")}},dismissButton={TextButton(onClick={clear=false}){Text("Cancel")}})
         rename?.let {c -> AlertDialog(onDismissRequest={rename=null},title={Text("Rename chat")},text={OutlinedTextField(titleInput,{titleInput=it},singleLine=true)},confirmButton={TextButton(onClick={if(titleInput.isNotBlank())put(c.copy(title=titleInput.trim().take(80)));rename=null}){Text("Save")}},dismissButton={TextButton(onClick={rename=null}){Text("Cancel")}})}
+    }
+}
+
+
+@Composable
+private fun auroraPhase(animated:Boolean,period:Int=4800):Float {
+    if(!animated) return 0.22f
+    val transition=rememberInfiniteTransition(label="Aurora")
+    val phase by transition.animateFloat(initialValue=0f,targetValue=1f,
+        animationSpec=infiniteRepeatable(tween(period,easing=LinearEasing),RepeatMode.Restart),label="Phase")
+    return phase
+}
+
+@Composable
+private fun auroraBrush(animated:Boolean,dark:Boolean):Brush {
+    val phase=auroraPhase(animated)
+    val wave=(0.5+0.5*sin(phase*2.0*PI)).toFloat()
+    val a=lerp(Color(0xff83B7FF),Color(0xffD6A8FF),wave)
+    val b=lerp(Color(0xff80E2DA),Color(0xffA5B7FF),wave)
+    return Brush.linearGradient(listOf(a,if(dark) Color(0xffB3B5FF) else Color(0xffB6C9FF),b))
+}
+
+@Composable
+private fun AuroraBackdrop(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
+    val phase=auroraPhase(animated,11000)
+    Canvas(modifier) {
+        val angle=phase*2.0*PI
+        val w=size.width; val h=size.height
+        if(w<=0f || h<=0f) return@Canvas
+        val p1=Offset(w*(0.20f+0.12f*sin(angle).toFloat()),h*0.10f)
+        val p2=Offset(w*(0.82f+0.10f*cos(angle).toFloat()),h*0.87f)
+        val opacity=if(dark) 0.13f else 0.17f
+        drawRect(Brush.radialGradient(listOf(Color(0xff7868E8).copy(alpha=opacity),Color.Transparent),p1,w*0.85f))
+        drawRect(Brush.radialGradient(listOf(Color(0xff42ADD9).copy(alpha=opacity),Color.Transparent),p2,w*0.90f))
+    }
+}
+
+@Composable
+private fun AuroraOrb(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
+    val phase=auroraPhase(animated,4200)
+    val angle=phase*2.0*PI
+    Canvas(modifier) {
+        val r=size.minDimension*0.5f
+        if(r<=0f) return@Canvas
+        val core=center
+        val wave=(0.5f+0.5f*sin(angle).toFloat())
+        val halo=if(dark) 0.32f else 0.20f
+        drawCircle(Brush.radialGradient(listOf(Color(0xff9494FF).copy(alpha=halo),Color.Transparent),core,r),r)
+        val orbit=Offset(core.x+r*0.18f*cos(angle).toFloat(),core.y+r*0.18f*sin(angle).toFloat())
+        drawCircle(Brush.radialGradient(listOf(Color(0xffF3F0FF),Color(0xffB9BDFF),Color(0xff6A80EB),Color(0xff4D4DA5)),orbit,r*0.91f),r*0.68f,core)
+        drawCircle(Brush.radialGradient(listOf(Color(0xff70F1DC).copy(alpha=0.8f),Color.Transparent),Offset(core.x-r*0.27f,core.y+r*0.30f),r*0.75f),r*0.66f,core)
+        drawCircle(Color.White.copy(alpha=0.2f),r*0.69f,core,style=Stroke(r*0.016f))
+        val ring=r*0.81f
+        drawArc(Brush.sweepGradient(listOf(Color.Transparent,Color(0xffA8DFFF).copy(alpha=0.3f),Color(0xffD2C4FF),Color.Transparent),core),
+            startAngle=phase*360f,sweepAngle=260f,useCenter=false,
+            topLeft=Offset(core.x-ring,core.y-ring),size=androidx.compose.ui.geometry.Size(ring*2,ring*2),style=Stroke(r*0.027f,cap=StrokeCap.Round))
+        drawCircle(Color.White.copy(alpha=0.70f+wave*0.25f),r*0.035f,Offset(core.x+ring*cos(angle).toFloat(),core.y+ring*sin(angle).toFloat()))
+    }
+}
+
+@Composable
+private fun AuroraThinking(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
+    val phase=auroraPhase(animated,1300)
+    Canvas(modifier.semantics { contentDescription="Generating" }) {
+        repeat(3) {i->
+            val wave=(0.5f+0.5f*sin((phase-i*0.16f)*2.0*PI).toFloat())
+            val radius=size.height*(0.15f+0.09f*wave)
+            drawCircle(lerp(Color(0xff8298EF),Color(0xff8CDDD9),wave).copy(alpha=if(dark) 0.9f else 1f),
+                radius,Offset(size.width*(0.2f+i*0.3f),size.height*0.5f-size.height*0.15f*wave))
+        }
     }
 }
