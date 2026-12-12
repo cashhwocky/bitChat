@@ -20,6 +20,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.text.style.TextOverflow
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -69,6 +77,8 @@ class Store(c:Context) {
 class MainActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(statusBarStyle=SystemBarStyle.auto(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT),
+            navigationBarStyle=SystemBarStyle.auto(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT))
         setContent { ChatApp(this) }
     }
 }
@@ -89,7 +99,8 @@ fun ChatApp(context:Context) {
     var saveHistory by remember { mutableStateOf(store.prefs.getBoolean("save",true)) }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var live by remember { mutableStateOf("") }
+    val live=remember { mutableStateOf("") }
+    var generatingChat by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
@@ -101,11 +112,11 @@ fun ChatApp(context:Context) {
     val model=Brain.models.firstOrNull {it.id==modelId} ?: Brain.models.first()
     val ready=remember(modelId,revision) {Brain.ready(context,model)}
     val chat=chats.firstOrNull {it.id==current} ?: Chat(current)
-    val listState=rememberLazyListState()
+    val listState=key(current) { rememberLazyListState() }
     val dark=theme=="Dark" || (theme=="System" && isSystemInDarkTheme())
     fun persist(next:List<Chat>) {chats=next; if(saveHistory) store.save(next)}
     fun put(c:Chat) {persist(listOf(c)+chats.filterNot {it.id==c.id})}
-    fun newChat() {if(!busy) {current=UUID.randomUUID().toString(); input=""; error=""; page="chat"}}
+    fun newChat() {current=UUID.randomUUID().toString(); input=""; error=""; page="chat"}
     fun select(m:Model) {modelId=m.id; store.prefs.edit().putString("model",m.id).apply(); pick=false; error=""}
     fun install(m:Model) {
         if(!accepted || busy) return
@@ -120,44 +131,78 @@ fun ChatApp(context:Context) {
     fun send() {
         val q=input.trim()
         if(q.isEmpty() || busy) return
-        if(!ready || !accepted) {page="settings"; return}
         val before=chat
         val next=before.copy(title=if(before.messages.isEmpty()) q.take(48) else before.title,messages=before.messages+Message(true,q))
-        put(next); input=""; live=""; error=""; busy=true; status="Generating…"
+        Calculator.answer(q)?.let { result ->
+            put(next.copy(messages=next.messages+Message(false,result,"Calculator")))
+            input=""; error=""
+            return
+        }
+        if(!ready || !accepted) {page="settings"; return}
+        put(next); input=""; live.value=""; error=""; busy=true; status="Generating…"; generatingChat=next.id
         scope.launch {
+            val latest=AtomicReference("")
+            val publisher=launch {
+                while(isActive) {
+                    live.value=latest.get()
+                    delay(85)
+                }
+            }
             try {
-                val response=Brain.answer(context,model,q,before.messages) {chunk -> scope.launch {if(busy) live=chunk} }
-                put(next.copy(messages=next.messages+Message(false,response,model.title)))
+                val response=Brain.answer(context,model,q,before.messages) {chunk -> latest.set(chunk)}
+                // Apply to the originating conversation even if the user opens history.
+                chats.firstOrNull { it.id==next.id }?.let { saved ->
+                    put(saved.copy(messages=saved.messages+Message(false,response,model.title)))
+                }
             } catch(e:CancellationException) {throw e}
-            catch(e:Exception) {error=e.message ?: "Generation failed"}
-            finally {busy=false; live=""; status=""}
+            catch(e:Exception) {if(current==next.id)error=e.message ?: "Generation failed"}
+            finally {publisher.cancel(); busy=false; generatingChat=null; live.value=""; status=""}
         }
     }
-    BackHandler(page!="chat" && !busy) {page="chat"}
-    LaunchedEffect(chat.messages.size,live) {val count=listState.layoutInfo.totalItemsCount; if(page=="chat" && count>0) listState.scrollToItem(count-1)}
+    BackHandler(page!="chat") {page="chat"}
+    val streaming=generatingChat==current
+    LaunchedEffect(current,page,chat.messages.size,streaming) {
+        if(page=="chat" && (chat.messages.isNotEmpty() || streaming)) {
+            withFrameNanos { }
+            val last=listState.layoutInfo.totalItemsCount-1
+            if(last>=0) listState.scrollToItem(last)
+        }
+    }
+    LaunchedEffect(listState,page,streaming) {
+        if(page=="chat" && streaming) snapshotFlow { live.value }.distinctUntilChanged().collect {
+            // Only follow the response while the user is already close to the bottom.
+            val info=listState.layoutInfo
+            val last=info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if(!listState.isScrollInProgress && last>=info.totalItemsCount-2) {
+                withFrameNanos { }
+                val end=listState.layoutInfo.totalItemsCount-1
+                if(end>=0) listState.scrollToItem(end, (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).coerceAtLeast(0))
+            }
+        }
+    }
+    SideEffect {
+        (context as? ComponentActivity)?.window?.let { window ->
+            val controller=WindowCompat.getInsetsController(window,window.decorView)
+            controller.isAppearanceLightStatusBars=!dark
+            controller.isAppearanceLightNavigationBars=!dark
+        }
+    }
     val palette=if(dark) darkColorScheme(primary=Color(0xffB1C5FF),background=Color(0xff101115),surface=Color(0xff191B22),surfaceVariant=Color(0xff242730),onSurface=Color(0xffF0F0F4))
         else lightColorScheme(primary=Color(0xff4259A5),background=Color(0xffFAFAFC),surface=Color.White,surfaceVariant=Color(0xffEBEDF4),onSurface=Color(0xff181A20))
     MaterialTheme(colorScheme=palette) {
-        Scaffold(containerColor=palette.background,contentWindowInsets=WindowInsets.safeDrawing,
+        Scaffold(containerColor=palette.background,
+            modifier=Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)),
+            contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
             topBar={
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick={page=if(page=="chat") "history" else "chat"},enabled=!busy) {Icon(if(page=="chat") Icons.Default.Menu else Icons.Default.ArrowBack,contentDescription="Navigation")}
-                    Column(Modifier.weight(1f)) {
-                        Text(when(page) {"history"->"Your chats"; "settings"->"Settings"; else->"bitChat"},fontSize=21.sp,fontWeight=FontWeight.SemiBold)
-                        if(page=="chat") Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.clickable(enabled=!busy){pick=true}) {
-                            Text(model.title,fontSize=12.sp,color=palette.primary); Icon(Icons.Default.ArrowDropDown,"Select model",Modifier.size(18.dp))
-                        }
-                    }
-                    IconButton(onClick={newChat()},enabled=!busy) {Icon(Icons.Default.Edit,"New chat")}
-                    IconButton(onClick={page=if(page=="settings") "chat" else "settings"},enabled=!busy) {Icon(Icons.Default.Settings,"Settings")}
-                }
+                ChatHeader(page,model.title,busy,openHistory={page=if(page=="chat") "history" else "chat"},
+                    openSettings={page=if(page=="settings") "chat" else "settings"},newChat={newChat()},pickModel={pick=true})
             },
             bottomBar={
                 if(page=="chat") Column(Modifier.imePadding().navigationBarsPadding().padding(12.dp)) {
                     if(!ready) TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
                     if(error.isNotBlank()) Text(error,color=palette.error,modifier=Modifier.padding(8.dp))
                     Surface(shape=RoundedCornerShape(28.dp),color=palette.surfaceVariant,
-                        modifier=Modifier.fillMaxWidth().shadow(6.dp,RoundedCornerShape(28.dp)).border(1.dp,auroraBrush(motion && (busy || input.isNotBlank()),dark),RoundedCornerShape(28.dp))) {
+                        modifier=Modifier.fillMaxWidth().shadow(6.dp,RoundedCornerShape(28.dp)).border(1.dp,auroraBrush(motion && !busy && input.isNotBlank(),dark),RoundedCornerShape(28.dp))) {
                         Row(Modifier.padding(8.dp),verticalAlignment=Alignment.Bottom) {
                             TextField(value=input,onValueChange={input=it},modifier=Modifier.weight(1f),placeholder={Text("Ask anything")},enabled=!busy,maxLines=5,
                                 colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,disabledContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
@@ -172,8 +217,8 @@ fun ChatApp(context:Context) {
                 }
             }
         ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
-            AuroraBackdrop(motion,dark,Modifier.matchParentSize())
+            Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().clipToBounds()) {
+            AuroraBackdrop(motion && !busy,dark,Modifier.matchParentSize())
             Crossfade(targetState=page,animationSpec=tween(if(motion) 240 else 0),label="Page") { screen ->
             when(screen) {
                 "history" -> Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -181,7 +226,7 @@ fun ChatApp(context:Context) {
                     Spacer(Modifier.height(12.dp))
                     LazyColumn {
                         items(chats.filter{it.title.contains(search,true)||it.messages.any{m->m.text.contains(search,true)}},key={it.id}) {c->
-                            Row(Modifier.fillMaxWidth().clickable(enabled=!busy){current=c.id;page="chat";error=""}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().clickable{current=c.id;page="chat";error=""}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Icon(Icons.Default.ChatBubbleOutline,null, tint=palette.primary)
                                 Column(Modifier.weight(1f).padding(start=12.dp)) {Text(c.title,fontWeight=FontWeight.Medium,maxLines=1);Text(c.messages.size.toString()+" messages",fontSize=12.sp,color=palette.onSurfaceVariant)}
                                 IconButton(onClick={rename=c;titleInput=c.title},enabled=!busy) {Icon(Icons.Default.Edit,"Rename")}
@@ -245,7 +290,7 @@ fun ChatApp(context:Context) {
                     TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/cashhwocky/bitChat")))}) {Text("View source on GitHub")}
                 }
                 else -> Box(Modifier.fillMaxSize()) {
-                    if(chat.messages.isEmpty() && !busy) Column(Modifier.align(Alignment.Center).padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                    if(chat.messages.isEmpty() && !streaming) Column(Modifier.align(Alignment.Center).padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                         AuroraOrb(motion,dark,Modifier.size(112.dp))
                         Spacer(Modifier.height(18.dp))
                         Text("How can I help?",fontSize=32.sp,fontWeight=FontWeight.SemiBold,color=palette.onSurface)
@@ -269,15 +314,8 @@ fun ChatApp(context:Context) {
                                 if(!m.user) TextButton(onClick={clipboard.setText(AnnotatedString(m.text))}) {Icon(Icons.Default.ContentCopy,null,Modifier.size(15.dp));Spacer(Modifier.width(6.dp));Text("Copy")}
                             }
                         }
-                        if(busy) item(key="generating") {
-                            Column {
-                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                    AuroraOrb(motion,dark,Modifier.size(38.dp))
-                                    Column {Text(model.title,fontSize=11.sp,color=palette.primary);Text(if(live.isBlank()) "Thinking…" else "Generating response",fontSize=12.sp,color=palette.onSurfaceVariant)}
-                                }
-                                if(live.isBlank()) AuroraThinking(motion,dark,Modifier.padding(top=8.dp).size(64.dp,18.dp))
-                                else Text(live,fontSize=16.sp,lineHeight=24.sp,modifier=Modifier.padding(top=8.dp))
-                            }
+                        if(streaming) item(key="generating") {
+                            StreamingMessage(live,model.title,motion,dark)
                         }
                     }
                 }
@@ -360,5 +398,39 @@ private fun AuroraThinking(animated:Boolean,dark:Boolean,modifier:Modifier=Modif
             drawCircle(lerp(Color(0xff8298EF),Color(0xff8CDDD9),wave).copy(alpha=if(dark) 0.9f else 1f),
                 radius,Offset(size.width*(0.2f+i*0.3f),size.height*0.5f-size.height*0.15f*wave))
         }
+    }
+}
+
+@Composable
+private fun ChatHeader(page:String,modelTitle:String,busy:Boolean,openHistory:()->Unit,openSettings:()->Unit,newChat:()->Unit,pickModel:()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Surface(color=colors.background,modifier=Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().height(66.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick=openHistory) {
+                Icon(if(page=="chat") Icons.Default.Menu else Icons.Default.ArrowBack,if(page=="chat") "Chat history" else "Back to chat")
+            }
+            Column(Modifier.weight(1f)) {
+                Text(when(page) {"history"->"Your chats";"settings"->"Settings";else->"bitChat"},fontSize=21.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(page=="chat") Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.clickable(enabled=!busy,onClick=pickModel)) {
+                    Text(modelTitle,fontSize=12.sp,color=colors.primary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false))
+                    Icon(Icons.Default.ArrowDropDown,"Select model",Modifier.size(18.dp))
+                }
+            }
+            IconButton(onClick=newChat) {Icon(Icons.Default.Edit,"New chat")}
+            IconButton(onClick=openSettings,enabled=!busy || page=="settings") {Icon(Icons.Default.Settings,"Settings")}
+        }
+    }
+}
+@Composable
+private fun StreamingMessage(live:State<String>,modelTitle:String,motion:Boolean,dark:Boolean) {
+    val text=live.value
+    val colors=MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            AuroraOrb(motion,dark,Modifier.size(38.dp))
+            Column {Text(modelTitle,fontSize=11.sp,color=colors.primary);Text(if(text.isBlank()) "Thinking…" else "Generating response",fontSize=12.sp,color=colors.onSurfaceVariant)}
+        }
+        if(text.isBlank()) AuroraThinking(motion,dark,Modifier.padding(top=8.dp).size(64.dp,18.dp))
+        else Text(text,fontSize=16.sp,lineHeight=24.sp,modifier=Modifier.padding(top=8.dp))
     }
 }

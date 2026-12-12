@@ -35,7 +35,7 @@ object Brain {
         LlmInference.LlmInferenceOptions.builder().setModelPath(file(c,m).absolutePath)
             .setMaxTokens(1024).setPreferredBackend(LlmInference.Backend.CPU).build())
     private fun prompt(s:String,format:String) = if(format=="gemma") "<start_of_turn>user\n"+s+"<end_of_turn>\n<start_of_turn>model\n" else s
-    private fun clean(s:String) = s.substringBefore("<end_of_turn>").substringBefore("<start_of_turn>").trim()
+    private fun clean(s:String) = s.substringBefore("<end_of_turn>").substringBefore("<start_of_turn>").trim().replace(Regex("^(?i:assistant|model|bitchat|answer)\\s*:\\s*"),"").trim()
     private fun close() { engine?.close(); engine=null; active="" }
     suspend fun install(c:Context,m:Model, progress:(String)->Unit) = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -98,8 +98,8 @@ object Brain {
             if(active!=m.id || engine==null) {close(); engine=open(c,m); active=m.id}
             val format=marker(c,m).readText().substringAfter(":")
             fun scrub(s:String)=s.replace(Regex("<[^>]{1,80}>"),"").trim()
-            val context=history.takeLast(4).joinToString("\n") { (if(it.user) "User: " else "Assistant: ")+scrub(it.text).take(180) }
-            val request="You are bitChat, a helpful, accurate, age-appropriate AI assistant. Answer clearly and safely. Admit uncertainty. You have no live internet. Do not invent actions or sources.\n"+context+"\nUser: "+scrub(question).take(1200)+"\nAssistant:"
+            val context=history.takeLast(2).joinToString("\n") { (if(it.user) "User: " else "Previous answer: ")+scrub(it.text).take(140) }
+            val request="You are bitChat. Answer the latest question directly, concisely, accurately and safely. Do not repeat speaker labels. Admit uncertainty. No live internet.\nRecent context (only if relevant):\n"+context+"\nLatest question: "+scrub(question).take(1000)+"\nAnswer:"
             try {
                 val buffer=StringBuilder()
                 val raw=engine!!.generateResponseAsync(prompt(request,format)) { chunk,_ ->

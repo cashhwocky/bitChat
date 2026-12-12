@@ -15,3 +15,6 @@ Requires arm64 Android 11 or later. The models are separate downloads, roughly 5
 Use JDK 17, Gradle 8.9 and Android SDK 35. Run `gradle :app:assembleRelease`. GitHub Actions builds and publishes an APK on a successful main-branch build. Preview builds use debug signing; uninstalling an older build may be necessary and deletes its local app data.
 
 Model source: https://huggingface.co/MiCkSoftware/Gemma3-1B-IT-LiteRT. Gemma terms and use policy must be accepted in-app.
+
+## Arithmetic
+The built-in offline calculator handles numeric expressions, including parentheses, decimals and operator precedence. It bypasses the language model and is labeled Calculator. Algebra and general reasoning remain model-dependent. CI runs calculator regression tests before publishing.
