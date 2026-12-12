@@ -1,0 +1,41 @@
+name: Build and publish Android release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: android-release
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build release APK
+        run: gradle --no-daemon :app:assembleRelease
+      - name: Prepare APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk bitChat-arm64.apk
+          sha256sum bitChat-arm64.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitChat-release
+          path: |
+            bitChat-arm64.apk
+            SHA256SUMS
+      - name: Publish latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" bitChat-arm64.apk SHA256SUMS --title "bitChat 1.0.${GITHUB_RUN_NUMBER}" --notes "Offline Gemma chat for arm64 Android. Download a model and pass its inference test in Settings. Preview build signed with the runner's debug key; upgrades may require uninstalling prior previews." --latest
