@@ -62,7 +62,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-data class Message(val user:Boolean,val text:String,val model:String="")
+data class Message(val user:Boolean,val text:String,val model:String="",val sources:List<Source> = emptyList())
 data class Chat(val id:String=UUID.randomUUID().toString(),val title:String="New chat",val messages:List<Message> = emptyList())
 class Store(c:Context) {
     val prefs=c.getSharedPreferences("chat",Context.MODE_PRIVATE)
@@ -71,7 +71,7 @@ class Store(c:Context) {
         List(a.length()) { i ->
             val o=a.getJSONObject(i); val messages=o.getJSONArray("messages")
             Chat(o.getString("id"),o.getString("title"),List(messages.length()) {j ->
-                val m=messages.getJSONObject(j); Message(m.getBoolean("user"),m.getString("text"),m.optString("model"))
+                val m=messages.getJSONObject(j); Message(m.getBoolean("user"),m.getString("text"),m.optString("model"),m.optJSONArray("sources")?.let{a->List(a.length()){k->val v=a.getJSONObject(k);Source(v.getString("title"),v.getString("url"),v.optString("extract"))}}?:emptyList())
             })
         }
     }.getOrDefault(emptyList())
@@ -79,7 +79,7 @@ class Store(c:Context) {
         val a=JSONArray()
         chats.forEach { chat ->
             val m=JSONArray()
-            chat.messages.forEach { m.put(JSONObject().put("user",it.user).put("text",it.text).put("model",it.model)) }
+            chat.messages.forEach { m.put(JSONObject().put("user",it.user).put("text",it.text).put("model",it.model).put("sources",JSONArray().apply{it.sources.forEach{src->put(JSONObject().put("title",src.title).put("url",src.url).put("extract",src.extract))}})) }
             a.put(JSONObject().put("id",chat.id).put("title",chat.title).put("messages",m))
         }
         prefs.edit().putString("history",a.toString()).apply()
@@ -124,16 +124,20 @@ fun ChatApp(context:Context) {
     var saveHistory by remember { mutableStateOf(store.prefs.getBoolean("save",true)) }
     var input by remember { mutableStateOf("") }
     var voiceOpen by remember { mutableStateOf(false) }
+    var mode by remember {mutableStateOf(store.prefs.getString("intelligence_mode","Fast")?:"Fast")}
+    var notes by remember {mutableStateOf(store.prefs.getString("memory_notes","").orEmpty())}
+    var researchConsent by remember {mutableStateOf(store.prefs.getBoolean("research_consent",false))}
+    var showResearchConsent by remember {mutableStateOf(false)}
     var allowSystemSpeech by remember { mutableStateOf(store.prefs.getBoolean("system_speech",false)) }
     var attachment by remember { mutableStateOf<ImageEvidence?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var scanGeneration by remember { mutableIntStateOf(0) }
-    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) {
             val ticket=++scanGeneration
             scanning=true;attachment=null;run {
                 scope.launch {
-                    val result=runCatching { ImageReader.read(context,uri) }
+                    val result=runCatching { DocumentReader.read(context,uri) }
                     if(ticket==scanGeneration) {
                         attachment=result.getOrElse { ImageEvidence("",emptyList(),"Couldn't read this image. Try another picture.") }
                         scanning=false
@@ -153,15 +157,16 @@ fun ChatApp(context:Context) {
     var rename by remember { mutableStateOf<Chat?>(null) }
     var titleInput by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
-    val model=Brain.models.firstOrNull {it.id==modelId} ?: Brain.models.first()
-    val ready=remember(modelId,revision) {Brain.ready(context,model)}
+    val selected=Brain.models.firstOrNull {it.id==modelId} ?: Brain.models.first()
+    val model=if(mode=="Intelligent") Brain.models.first{it.modern} else selected
+    val ready=remember(model.id,revision) {Brain.ready(context,model)}
     val chat=chats.firstOrNull {it.id==current} ?: Chat(current)
     val listState=key(current) { rememberLazyListState() }
     val dark=theme=="Dark" || theme=="Amoled" || (theme=="System" && isSystemInDarkTheme())
     fun persist(next:List<Chat>) {chats=next; if(saveHistory) store.save(next)}
     fun put(c:Chat) {persist(listOf(c)+chats.filterNot {it.id==c.id})}
     fun newChat() {current=UUID.randomUUID().toString(); input=""; error=""; scanGeneration++; scanning=false;attachment=null;page="chat"}
-    fun select(m:Model) {modelId=m.id; store.prefs.edit().putString("model",m.id).apply(); pick=false; error=""}
+    fun select(m:Model) {modelId=m.id;mode=if(m.modern)"Intelligent" else "Fast";store.prefs.edit().putString("model",m.id).putString("intelligence_mode",mode).apply(); pick=false; error=""}
     fun install(m:Model) {
         if(!accepted || busy) return
         busy=true; error=""; status="Preparing model…"
@@ -174,10 +179,10 @@ fun ChatApp(context:Context) {
     }
     fun send(spoken:String?=null,onDone:((String?)->Unit)?=null) {
         val evidence=if(spoken==null)attachment else null
-        val q=(spoken ?: input).trim().ifBlank { if(evidence!=null) "What can you read or identify in this image?" else "" }
+        val q=(spoken ?: input).trim().ifBlank { if(evidence!=null) "What can you read or identify in this attachment?" else "" }
         if(q.isEmpty() || busy || scanning) {onDone?.invoke(null);return}
         val before=chats.firstOrNull {it.id==current} ?: Chat(current)
-        val displayed=if(evidence==null)q else q+"\n\n[Image attachment · on-device analysis]\n"+evidence.summary()
+        val displayed=if(evidence==null)q else q+"\n\n["+evidence.kind+" attachment · on-device analysis]\n"+evidence.summary()
         val next=before.copy(title=if(before.messages.isEmpty()) q.take(48) else before.title,messages=before.messages+Message(true,displayed))
         val calculated=if(evidence==null)Calculator.answer(q) else null
         val greeting=if(evidence==null) quickGreeting(q) else null
@@ -185,6 +190,20 @@ fun ChatApp(context:Context) {
             put(next.copy(messages=next.messages+Message(false,result,if(calculated!=null)"Calculator" else "Vee · Quick reply")))
             if(spoken==null)input=""
             error="";onDone?.invoke(result)
+            return
+        }
+        if(mode=="Research" && evidence==null) {
+            if(!researchConsent){showResearchConsent=true;onDone?.invoke(null);return}
+            put(next);if(spoken==null)input="";error="";busy=true;generatingChat=next.id;live.value=""
+            scope.launch {
+                var answer:String?=null
+                try {
+                    val sources=Research.search(q)
+                    answer=Research.answer(sources)
+                    chats.firstOrNull{it.id==next.id}?.let{saved->put(saved.copy(messages=saved.messages+Message(false,answer!!,"Research · Reference results",sources)))}
+                }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Research failed"}
+                finally{busy=false;generatingChat=null;onDone?.invoke(answer)}
+            }
             return
         }
         if(!ready || !accepted) {page="settings";onDone?.invoke(null);return}
@@ -201,7 +220,7 @@ fun ChatApp(context:Context) {
             }
             var completed:String?=null
             try {
-                val response=Brain.answer(context,model,q,before.messages,evidence?.summary()) {chunk -> latest.set(chunk)}
+                val response=Brain.answer(context,model,q,before.messages,evidence?.summary(),evidence?.pixels) {chunk -> latest.set(chunk)}
                 completed=response
                 // Apply to the originating conversation even if the user opens history.
                 chats.firstOrNull { it.id==next.id }?.let { saved ->
@@ -240,25 +259,25 @@ fun ChatApp(context:Context) {
             modifier=Modifier.fillMaxSize().background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)),
             contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
             topBar={
-                ChatHeader(page,model.title,busy,openHistory={page=if(page=="chat") "history" else "chat"},
+                ChatHeader(page,if(mode=="Research")"Research · Online references" else model.title,busy,openHistory={page=if(page=="chat") "history" else "chat"},
                     openSettings={page=if(page=="settings") "chat" else "settings"},newChat={newChat()},pickModel={pick=true})
             },
             bottomBar={
                 if(page=="chat") Column(Modifier.fillMaxWidth().background(palette.background).imePadding().navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp)) {
-                    if(!ready) TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
+                    if(!ready && mode!="Research") TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
                     if(error.isNotBlank()) Text(error,color=palette.error,modifier=Modifier.padding(8.dp))
                     if(scanning || attachment!=null) Surface(shape=RoundedCornerShape(18.dp),color=palette.surface,modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
                         Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Icon(Icons.Default.Image,"Image attachment",tint=palette.primary)
+                            Icon(Icons.Default.Description,"Attachment",tint=palette.primary)
                             Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
-                                Text(if(scanning)"Reading image…" else "Image attached",fontWeight=FontWeight.Medium)
+                                Text(if(scanning)"Reading image…" else (attachment?.kind ?: "File")+" attached",fontWeight=FontWeight.Medium)
                                 Text(if(scanning)"On-device analysis" else attachment?.summary()?.take(100).orEmpty(),fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                             }
                             IconButton(onClick={scanGeneration++;scanning=false;attachment=null}){Icon(Icons.Default.Close,"Remove attachment")}
                         }
                     }
                     GlassComposer(input=input,onInput={input=it},busy=busy,scanning=scanning,attached=attachment!=null,dark=dark,motion=motion,
-                        onAttach={imagePicker.launch("image/*")},onVoice={if(ready && accepted)voiceOpen=true else page="settings"},onSend={send()})
+                        onAttach={imagePicker.launch(arrayOf("image/*","application/pdf","text/*"))},onVoice={if(ready && accepted)voiceOpen=true else page="settings"},onSend={send()})
                     Text("Runs on your device · AI can make mistakes",fontSize=11.sp,color=palette.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp))
                 }
             }
@@ -288,7 +307,15 @@ fun ChatApp(context:Context) {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("AI models",fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                    Text("Both variants use the same Gemma 3 architecture. A model must pass a real inference test before use.",fontSize=13.sp)
+                    Text("Gemma 3 is lightweight. Gemma 4 is an experimental larger model with actual image input. Every model must pass inference before use.",fontSize=13.sp)
+                    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        listOf("Fast","Intelligent","Research").forEach{option->
+                            FilterChip(selected=mode==option,onClick={
+                                if(option=="Research"&&!researchConsent)showResearchConsent=true
+                                else {mode=option;if(option=="Fast"&&selected.modern){modelId="int4";store.prefs.edit().putString("model","int4").apply()};store.prefs.edit().putString("intelligence_mode",mode).apply()}
+                            },enabled=!busy,label={Text(option)})
+                        }
+                    }
                     TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://ai.google.dev/gemma/terms")))}) {Text("Read Gemma terms")}
                     TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://ai.google.dev/gemma/prohibited_use_policy")))}) {Text("Read model use policy")}
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -336,7 +363,16 @@ fun ChatApp(context:Context) {
                         Column(Modifier.weight(1f)) {Text("Allow system speech service");Text("Optional fallback if offline recognition is unavailable. Your Android speech provider may use the internet.",fontSize=12.sp,color=palette.onSurfaceVariant)}
                         Switch(checked=allowSystemSpeech,onCheckedChange={allowSystemSpeech=it;store.prefs.edit().putBoolean("system_speech",it).apply()})
                     }
-                    Text("Image reading uses local text recognition and object labels, not a full vision language model.",fontSize=13.sp,color=palette.onSurfaceVariant)
+                    Text("Gemma 4 receives actual image pixels; Gemma 3 uses local OCR and object labels. PDF and text attachments use extracted text.",fontSize=13.sp,color=palette.onSurfaceVariant)
+                    Spacer(Modifier.height(20.dp))
+                    Text("Personal memory",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                    Text("Optional notes stored only on this device. Vee uses them as context. Edit or clear anytime.",fontSize=13.sp,color=palette.onSurfaceVariant)
+                    OutlinedTextField(notes,{notes=it.take(1800);store.prefs.edit().putString("memory_notes",notes).apply()},modifier=Modifier.fillMaxWidth(),placeholder={Text("Preferences, projects or other useful context")},maxLines=5)
+                    TextButton(onClick={notes="";store.prefs.edit().remove("memory_notes").apply()}){Text("Clear memory")}
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)){Text("Online reference access");Text("Research sends only the current question to public services.",fontSize=12.sp,color=palette.onSurfaceVariant)}
+                        Switch(checked=researchConsent,onCheckedChange={if(it)showResearchConsent=true else {researchConsent=false;if(mode=="Research")mode="Fast";store.prefs.edit().putBoolean("research_consent",false).putString("intelligence_mode",mode).apply()}})
+                    }
                     Spacer(Modifier.height(24.dp))
                     Text("Privacy and history",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -366,7 +402,7 @@ fun ChatApp(context:Context) {
                             chat.id+"-"+index
                         }) {position ->
                             val index=count-1-position+if(streaming)1 else 0
-                            if(index==count) StreamingMessage(live,model.title,motion,dark)
+                            if(index==count) StreamingMessage(live,if(mode=="Research")"Research" else model.title,motion,dark)
                             else {
                                 val m=chat.messages[index]
                                 Column(Modifier.fillMaxWidth(),horizontalAlignment=if(m.user) Alignment.End else Alignment.Start) {
@@ -382,6 +418,9 @@ fun ChatApp(context:Context) {
                                     } else androidx.compose.foundation.text.selection.SelectionContainer {
                                         Text(m.text,Modifier.fillMaxWidth().padding(start=1.dp),fontSize=16.sp,lineHeight=25.sp)
                                     }
+                                    if(!m.user && m.sources.isNotEmpty()) Column(Modifier.padding(top=6.dp)) {
+                                        m.sources.forEachIndexed{i,source->TextButton(onClick={runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(source.url)))}}){Text("["+(i+1)+"] "+source.title+" ↗")}}
+                                    }
                                     if(!m.user) Row(verticalAlignment=Alignment.CenterVertically) {
                                         IconButton(onClick={clipboard.setText(AnnotatedString(m.text))},modifier=Modifier.size(40.dp)) {Icon(Icons.Default.ContentCopy,"Copy response",Modifier.size(17.dp),tint=palette.onSurfaceVariant)}
                                     }
@@ -394,7 +433,9 @@ fun ChatApp(context:Context) {
             }
         }
         if(voiceOpen) VoiceDialog(allowSystemSpeech,motion,dark,onDismiss={voiceOpen=false},onQuestion={q,done->send(q,done)})
+        if(showResearchConsent) AlertDialog(onDismissRequest={showResearchConsent=false},title={Text("Enable online research?")},text={Text("The current research question will be sent to Wikipedia and, for music queries, MusicBrainz. Your images, memory and other chat messages are not sent. Public services can be unavailable and results may be incomplete.")},confirmButton={TextButton(onClick={researchConsent=true;mode="Research";store.prefs.edit().putBoolean("research_consent",true).putString("intelligence_mode",mode).apply();showResearchConsent=false;pick=false}){Text("Enable")}},dismissButton={TextButton(onClick={showResearchConsent=false}){Text("Cancel")}})
         if(pick) AlertDialog(onDismissRequest={pick=false},title={Text("Choose a model")},text={Column {
+            TextButton(onClick={if(!researchConsent)showResearchConsent=true else {mode="Research";store.prefs.edit().putString("intelligence_mode",mode).apply();pick=false}}){Text("Research · Online references")}
             Brain.models.forEach{m -> Row(Modifier.fillMaxWidth().clickable {if(Brain.ready(context,m))select(m) else {pick=false;page="settings"}}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(selected=m.id==modelId,onClick=null);Spacer(Modifier.width(10.dp));Column {Text(m.title);Text(if(Brain.ready(context,m)) "Tested on this device" else "Setup required",fontSize=12.sp)}}}
         }},confirmButton={TextButton(onClick={pick=false}){Text("Done")}})
         if(clear) AlertDialog(onDismissRequest={clear=false},title={Text("Clear all chats?")},text={Text("This permanently removes saved conversations from this device.")},confirmButton={TextButton(onClick={persist(emptyList());store.save(emptyList());newChat();clear=false}){Text("Clear")}},dismissButton={TextButton(onClick={clear=false}){Text("Cancel")}})
@@ -541,7 +582,7 @@ private fun GlassComposer(input:String,onInput:(String)->Unit,busy:Boolean,scann
                 Box {if(input.isEmpty())Text("Ask anything",fontSize=16.sp,color=colors.onSurfaceVariant);inner()}
             })
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=onAttach,enabled=!busy&&!scanning,modifier=Modifier.size(44.dp)) {Icon(Icons.Default.AddPhotoAlternate,"Attach image",Modifier.size(21.dp),tint=colors.onSurfaceVariant)}
+            IconButton(onClick=onAttach,enabled=!busy&&!scanning,modifier=Modifier.size(44.dp)) {Icon(Icons.Default.AddPhotoAlternate,"Attach image or document",Modifier.size(21.dp),tint=colors.onSurfaceVariant)}
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(43.dp).clip(CircleShape).background(if(dark)Color(0xff29292C) else Color(0xffE2E2E7)).border(0.7.dp,glassEdge(dark),CircleShape),contentAlignment=Alignment.Center) {
                 IconButton(onClick=onVoice,enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to Vee",Modifier.size(22.dp),tint=colors.onSurface)}
