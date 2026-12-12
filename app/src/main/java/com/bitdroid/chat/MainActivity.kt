@@ -2,7 +2,7 @@ package com.bitdroid.chat
 
 import android.os.Bundle
 import android.animation.ValueAnimator
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -11,6 +11,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.PI
@@ -82,6 +87,9 @@ class MainActivity:ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.auto(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT),
             navigationBarStyle=SystemBarStyle.auto(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT))
+        window.isStatusBarContrastEnforced=false
+        window.isNavigationBarContrastEnforced=false
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         setContent { ChatApp(this) }
     }
 }
@@ -135,7 +143,7 @@ fun ChatApp(context:Context) {
     val ready=remember(modelId,revision) {Brain.ready(context,model)}
     val chat=chats.firstOrNull {it.id==current} ?: Chat(current)
     val listState=key(current) { rememberLazyListState() }
-    val dark=theme=="Dark" || (theme=="System" && isSystemInDarkTheme())
+    val dark=theme=="Dark" || theme=="Amoled" || (theme=="System" && isSystemInDarkTheme())
     fun persist(next:List<Chat>) {chats=next; if(saveHistory) store.save(next)}
     fun put(c:Chat) {persist(listOf(c)+chats.filterNot {it.id==c.id})}
     fun newChat() {current=UUID.randomUUID().toString(); input=""; error=""; scanGeneration++; scanning=false;attachment=null;page="chat"}
@@ -158,8 +166,9 @@ fun ChatApp(context:Context) {
         val displayed=if(evidence==null)q else q+"\n\n[Image attachment · on-device analysis]\n"+evidence.summary()
         val next=before.copy(title=if(before.messages.isEmpty()) q.take(48) else before.title,messages=before.messages+Message(true,displayed))
         val calculated=if(evidence==null)Calculator.answer(q) else null
-        calculated?.let { result ->
-            put(next.copy(messages=next.messages+Message(false,result,"Calculator")))
+        val greeting=if(evidence==null) quickGreeting(q) else null
+        (calculated ?: greeting)?.let { result ->
+            put(next.copy(messages=next.messages+Message(false,result,if(calculated!=null)"Calculator" else "V · Quick reply")))
             if(spoken==null)input=""
             error="";onDone?.invoke(result)
             return
@@ -171,8 +180,9 @@ fun ChatApp(context:Context) {
             val latest=AtomicReference("")
             val publisher=launch {
                 while(isActive) {
-                    live.value=latest.get()
-                    delay(85)
+                    val nextText=latest.get()
+                    if(nextText!=live.value)live.value=nextText
+                    delay(180)
                 }
             }
             var completed:String?=null
@@ -190,23 +200,13 @@ fun ChatApp(context:Context) {
     }
     BackHandler(page!="chat") {page="chat"}
     val streaming=generatingChat==current
-    LaunchedEffect(current,page,chat.messages.size,streaming) {
-        if(page=="chat" && (chat.messages.isNotEmpty() || streaming)) {
+    // Reversed layout keeps the latest response at the bottom without scrolling
+    // on each token. A user reading older messages retains their position.
+    val lastUserIndex=chat.messages.indexOfLast { it.user }
+    LaunchedEffect(current,page,lastUserIndex) {
+        if(page=="chat" && lastUserIndex>=0) {
             withFrameNanos { }
-            val last=listState.layoutInfo.totalItemsCount-1
-            if(last>=0) listState.scrollToItem(last)
-        }
-    }
-    LaunchedEffect(listState,page,streaming) {
-        if(page=="chat" && streaming) snapshotFlow { live.value }.distinctUntilChanged().collect {
-            // Only follow the response while the user is already close to the bottom.
-            val info=listState.layoutInfo
-            val last=info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            if(!listState.isScrollInProgress && last>=info.totalItemsCount-2) {
-                withFrameNanos { }
-                val end=listState.layoutInfo.totalItemsCount-1
-                if(end>=0) listState.scrollToItem(end, (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0).coerceAtLeast(0))
-            }
+            if(listState.layoutInfo.totalItemsCount>0)listState.scrollToItem(0)
         }
     }
     SideEffect {
@@ -214,20 +214,23 @@ fun ChatApp(context:Context) {
             val controller=WindowCompat.getInsetsController(window,window.decorView)
             controller.isAppearanceLightStatusBars=!dark
             controller.isAppearanceLightNavigationBars=!dark
+            window.isStatusBarContrastEnforced=false
+            window.isNavigationBarContrastEnforced=false
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if(dark) android.graphics.Color.BLACK else android.graphics.Color.WHITE))
         }
     }
-    val palette=if(dark) darkColorScheme(primary=Color(0xffB1C5FF),background=Color(0xff101115),surface=Color(0xff191B22),surfaceVariant=Color(0xff242730),onSurface=Color(0xffF0F0F4))
-        else lightColorScheme(primary=Color(0xff4259A5),background=Color(0xffFAFAFC),surface=Color.White,surfaceVariant=Color(0xffEBEDF4),onSurface=Color(0xff181A20))
+    val palette=if(dark) darkColorScheme(primary=Color(0xffF1F1F3),background=Color.Black,surface=Color(0xff101012),surfaceVariant=Color(0xff19191C),onSurface=Color(0xffF2F2F4),onSurfaceVariant=Color(0xffA0A0A8),outline=Color(0xff404046),secondaryContainer=Color(0xff252528),onSecondaryContainer=Color.White)
+        else lightColorScheme(primary=Color(0xff303039),background=Color.White,surface=Color(0xffF7F7F9),surfaceVariant=Color(0xffEFEFF2),onSurface=Color(0xff18181B),onSurfaceVariant=Color(0xff696970),outline=Color(0xffB9B9C0))
     MaterialTheme(colorScheme=palette) {
         Scaffold(containerColor=palette.background,
-            modifier=Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)),
+            modifier=Modifier.fillMaxSize().background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)),
             contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
             topBar={
                 ChatHeader(page,model.title,busy,openHistory={page=if(page=="chat") "history" else "chat"},
                     openSettings={page=if(page=="settings") "chat" else "settings"},newChat={newChat()},pickModel={pick=true})
             },
             bottomBar={
-                if(page=="chat") Column(Modifier.imePadding().navigationBarsPadding().padding(12.dp)) {
+                if(page=="chat") Column(Modifier.fillMaxWidth().background(palette.background).imePadding().navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp)) {
                     if(!ready) TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
                     if(error.isNotBlank()) Text(error,color=palette.error,modifier=Modifier.padding(8.dp))
                     if(scanning || attachment!=null) Surface(shape=RoundedCornerShape(18.dp),color=palette.surface,modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
@@ -240,33 +243,14 @@ fun ChatApp(context:Context) {
                             IconButton(onClick={scanGeneration++;scanning=false;attachment=null}){Icon(Icons.Default.Close,"Remove attachment")}
                         }
                     }
-                    Surface(shape=RoundedCornerShape(28.dp),color=palette.surfaceVariant,
-                        modifier=Modifier.fillMaxWidth().shadow(6.dp,RoundedCornerShape(28.dp)).border(1.dp,auroraBrush(motion && !busy && input.isNotBlank(),dark),RoundedCornerShape(28.dp))) {
-                        Column(Modifier.padding(6.dp)) {
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            TextField(value=input,onValueChange={input=it},modifier=Modifier.weight(1f),placeholder={Text("Ask anything")},enabled=!busy,maxLines=5,
-                                colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,disabledContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
-                        }
-                        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                            IconButton(onClick={imagePicker.launch("image/*")},enabled=!busy&&!scanning) {Icon(Icons.Default.AddPhotoAlternate,"Attach image")}
-                            Spacer(Modifier.weight(1f))
-                            IconButton(onClick={if(ready && accepted)voiceOpen=true else page="settings"},enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to V",tint=palette.primary)}
-                            val canSend=(input.isNotBlank() || attachment!=null)&&!busy&&!scanning
-                            Box(Modifier.size(48.dp).clip(RoundedCornerShape(22.dp)).background(if(canSend) auroraBrush(motion,dark) else Brush.linearGradient(listOf(palette.surface,palette.surface))),
-                                contentAlignment=Alignment.Center) {
-                                IconButton(onClick={send()},enabled=canSend) {Icon(Icons.Default.ArrowUpward,"Send",tint=if(canSend) Color(0xff101625) else palette.onSurfaceVariant)}
-                            }
-                        }
-                        }
-                    }
+                    GlassComposer(input=input,onInput={input=it},busy=busy,scanning=scanning,attached=attachment!=null,dark=dark,motion=motion,
+                        onAttach={imagePicker.launch("image/*")},onVoice={if(ready && accepted)voiceOpen=true else page="settings"},onSend={send()})
                     Text("Runs on your device · AI can make mistakes",fontSize=11.sp,color=palette.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp))
                 }
             }
         ) { padding ->
             Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().clipToBounds()) {
-            AuroraBackdrop(motion && !busy,dark,Modifier.matchParentSize())
-            Crossfade(targetState=page,animationSpec=tween(if(motion) 240 else 0),label="Page") { screen ->
-            when(screen) {
+            when(page) {
                 "history" -> Column(Modifier.fillMaxSize().padding(16.dp)) {
                     OutlinedTextField(search,{search=it},Modifier.fillMaxWidth(),placeholder={Text("Search chats")},leadingIcon={Icon(Icons.Default.Search,"Search")},singleLine=true,shape=RoundedCornerShape(18.dp))
                     Spacer(Modifier.height(12.dp))
@@ -284,7 +268,7 @@ fun ChatApp(context:Context) {
                 }
                 "settings" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                        AuroraOrb(motion,dark,Modifier.size(62.dp))
+                        GlassMark(dark,Modifier.size(54.dp))
                         Column {Text("Make it yours",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
                             Text("Local models, appearance and privacy",color=palette.onSurfaceVariant)}
                     }
@@ -318,10 +302,10 @@ fun ChatApp(context:Context) {
                     Spacer(Modifier.height(24.dp))
                     Text("Appearance",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        listOf("System","Light","Dark").forEach {t->FilterChip(selected=theme==t,onClick={theme=t;store.prefs.edit().putString("theme",t).apply()},label={Text(t)})}
+                        listOf("System","Light","Amoled").forEach {t->FilterChip(selected=theme==t||(theme=="Dark"&&t=="Amoled"),onClick={theme=t;store.prefs.edit().putString("theme",t).apply()},label={Text(t)})}
                     }
                     Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {Text("Animated effects");Text("Aurora colors, transitions and thinking animation",fontSize=12.sp,color=palette.onSurfaceVariant)}
+                        Column(Modifier.weight(1f)) {Text("Animated effects");Text("Thinking shimmer and voice animation",fontSize=12.sp,color=palette.onSurfaceVariant)}
                         Switch(checked=effects,onCheckedChange={effects=it;store.prefs.edit().putBoolean("effects",it).apply()})
                     }
                     Spacer(Modifier.height(24.dp))
@@ -344,35 +328,46 @@ fun ChatApp(context:Context) {
                 }
                 else -> Box(Modifier.fillMaxSize()) {
                     if(chat.messages.isEmpty() && !streaming) Column(Modifier.align(Alignment.Center).padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                        AuroraOrb(motion,dark,Modifier.size(112.dp))
+                        GlassMark(dark,Modifier.size(76.dp))
                         Spacer(Modifier.height(18.dp))
-                        Text("How can I help?",fontSize=32.sp,fontWeight=FontWeight.SemiBold,color=palette.onSurface)
-                        Text(if(ready) "A little intelligence, right on your phone." else "Set up Gemma to start chatting.",color=palette.onSurfaceVariant)
+                        Text("How can I help?",fontSize=30.sp,fontWeight=FontWeight.SemiBold,color=palette.onSurface)
+                        Text(if(ready) "Ask V anything." else "Set up Gemma to start chatting.",color=palette.onSurfaceVariant)
                         Spacer(Modifier.height(20.dp))
                         listOf("Explain a concept","Help me write something","Brainstorm app ideas").forEach {suggestion->
                             OutlinedButton(onClick={input=suggestion},shape=RoundedCornerShape(20.dp)) {Text(suggestion)}
                         }
-                    } else LazyColumn(state=listState,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
-                        itemsIndexed(chat.messages,key={index,_->chat.id+"-"+index}) {_,m->
-                            Column(Modifier.animateItem(fadeInSpec=if(motion)tween(280) else null,placementSpec=null,fadeOutSpec=null).fillMaxWidth(),horizontalAlignment=if(m.user) Alignment.End else Alignment.Start) {
-                                if(!m.user) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp),modifier=Modifier.padding(bottom=6.dp)) {
-                                    Box(Modifier.size(19.dp).clip(RoundedCornerShape(7.dp)).background(auroraBrush(false,dark)),contentAlignment=Alignment.Center) {Icon(Icons.Default.AutoAwesome,null,Modifier.size(12.dp),tint=Color(0xff151A2A))}
-                                    Text(m.model,fontSize=11.sp,color=palette.primary)
-                                }
-                                Surface(color=if(m.user) palette.surfaceVariant else Color.Transparent,shape=RoundedCornerShape(22.dp)) {
-                                    androidx.compose.foundation.text.selection.SelectionContainer {
-                                        Text(m.text,Modifier.widthIn(max=if(m.user) 320.dp else 600.dp).padding(if(m.user) 14.dp else 2.dp),fontSize=16.sp,lineHeight=24.sp)
+                    } else LazyColumn(state=listState,reverseLayout=true,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=18.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(20.dp)) {
+                        val count=chat.messages.size
+                        // The pending assistant item has the same key as its final saved answer.
+                        items(count= count + if(streaming) 1 else 0,key={position ->
+                            val index=count-1-position+if(streaming)1 else 0
+                            chat.id+"-"+index
+                        }) {position ->
+                            val index=count-1-position+if(streaming)1 else 0
+                            if(index==count) StreamingMessage(live,model.title,motion,dark)
+                            else {
+                                val m=chat.messages[index]
+                                Column(Modifier.fillMaxWidth(),horizontalAlignment=if(m.user) Alignment.End else Alignment.Start) {
+                                    if(!m.user) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(bottom=8.dp)) {
+                                        GlassMark(dark,Modifier.size(23.dp))
+                                        Text(m.model,fontSize=12.sp,color=palette.onSurfaceVariant)
+                                    }
+                                    if(m.user) {
+                                        val shape=RoundedCornerShape(23.dp)
+                                        Box(Modifier.widthIn(max=310.dp).clip(shape).background(glassFill(dark)).border(0.75.dp,glassEdge(dark),shape).padding(horizontal=15.dp,vertical=11.dp)) {
+                                            Text(m.text,fontSize=16.sp,lineHeight=23.sp)
+                                        }
+                                    } else androidx.compose.foundation.text.selection.SelectionContainer {
+                                        Text(m.text,Modifier.fillMaxWidth().padding(start=1.dp),fontSize=16.sp,lineHeight=25.sp)
+                                    }
+                                    if(!m.user) Row(verticalAlignment=Alignment.CenterVertically) {
+                                        IconButton(onClick={clipboard.setText(AnnotatedString(m.text))},modifier=Modifier.size(40.dp)) {Icon(Icons.Default.ContentCopy,"Copy response",Modifier.size(17.dp),tint=palette.onSurfaceVariant)}
                                     }
                                 }
-                                if(!m.user) TextButton(onClick={clipboard.setText(AnnotatedString(m.text))}) {Icon(Icons.Default.ContentCopy,null,Modifier.size(15.dp));Spacer(Modifier.width(6.dp));Text("Copy")}
                             }
-                        }
-                        if(streaming) item(key="generating") {
-                            StreamingMessage(live,model.title,motion,dark)
                         }
                     }
                 }
-            }
             }
             }
         }
@@ -402,21 +397,6 @@ private fun auroraBrush(animated:Boolean,dark:Boolean):Brush {
     val a=lerp(Color(0xff83B7FF),Color(0xffD6A8FF),wave)
     val b=lerp(Color(0xff80E2DA),Color(0xffA5B7FF),wave)
     return Brush.linearGradient(listOf(a,if(dark) Color(0xffB3B5FF) else Color(0xffB6C9FF),b))
-}
-
-@Composable
-private fun AuroraBackdrop(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
-    val phase=auroraPhase(animated,11000)
-    Canvas(modifier) {
-        val angle=phase*2.0*PI
-        val w=size.width; val h=size.height
-        if(w<=0f || h<=0f) return@Canvas
-        val p1=Offset(w*(0.20f+0.12f*sin(angle).toFloat()),h*0.10f)
-        val p2=Offset(w*(0.82f+0.10f*cos(angle).toFloat()),h*0.87f)
-        val opacity=if(dark) 0.13f else 0.17f
-        drawRect(Brush.radialGradient(listOf(Color(0xff7868E8).copy(alpha=opacity),Color.Transparent),p1,w*0.85f))
-        drawRect(Brush.radialGradient(listOf(Color(0xff42ADD9).copy(alpha=opacity),Color.Transparent),p2,w*0.90f))
-    }
 }
 
 @Composable
@@ -459,19 +439,21 @@ private fun AuroraThinking(animated:Boolean,dark:Boolean,modifier:Modifier=Modif
 private fun ChatHeader(page:String,modelTitle:String,busy:Boolean,openHistory:()->Unit,openSettings:()->Unit,newChat:()->Unit,pickModel:()->Unit) {
     val colors=MaterialTheme.colorScheme
     Surface(color=colors.background,modifier=Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(66.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=openHistory) {
+        Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick=openHistory,modifier=Modifier.size(46.dp)) {
                 Icon(if(page=="chat") Icons.Default.Menu else Icons.Default.ArrowBack,if(page=="chat") "Chat history" else "Back to chat")
             }
             Column(Modifier.weight(1f)) {
                 Text(when(page) {"history"->"Your chats";"settings"->"Settings";else->"bitChat"},fontSize=21.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(page=="chat") Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.clickable(enabled=!busy,onClick=pickModel)) {
-                    Text(modelTitle,fontSize=12.sp,color=colors.primary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false))
+                    Text(modelTitle,fontSize=12.sp,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false))
                     Icon(Icons.Default.ArrowDropDown,"Select model",Modifier.size(18.dp))
                 }
             }
-            IconButton(onClick=newChat) {Icon(Icons.Default.Edit,"New chat")}
-            IconButton(onClick=openSettings,enabled=!busy || page=="settings") {Icon(Icons.Default.Settings,"Settings")}
+            Row(Modifier.clip(CircleShape).background(glassFill(colors.background==Color.Black)).border(0.75.dp,glassEdge(colors.background==Color.Black),CircleShape),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(onClick=newChat,modifier=Modifier.size(44.dp)) {Icon(Icons.Default.Edit,"New chat",Modifier.size(20.dp))}
+                IconButton(onClick=openSettings,enabled=!busy || page=="settings",modifier=Modifier.size(44.dp)) {Icon(Icons.Default.Settings,"Settings",Modifier.size(20.dp))}
+            }
         }
     }
 }
@@ -480,11 +462,83 @@ private fun StreamingMessage(live:State<String>,modelTitle:String,motion:Boolean
     val text=live.value
     val colors=MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            AuroraOrb(motion,dark,Modifier.size(38.dp))
-            Column {Text(modelTitle,fontSize=11.sp,color=colors.primary);Text(if(text.isBlank()) "Thinking…" else "Generating response",fontSize=12.sp,color=colors.onSurfaceVariant)}
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(bottom=8.dp)) {
+            GlassMark(dark,Modifier.size(23.dp))
+            Text(modelTitle,fontSize=12.sp,color=colors.onSurfaceVariant)
+            if(text.isBlank()) {
+                Spacer(Modifier.width(4.dp))
+                ThinkingGlow(motion,Modifier.size(74.dp,18.dp))
+            }
         }
-        if(text.isBlank()) AuroraThinking(motion,dark,Modifier.padding(top=8.dp).size(64.dp,18.dp))
-        else Text(text,fontSize=16.sp,lineHeight=24.sp,modifier=Modifier.padding(top=8.dp))
+        if(text.isBlank()) Text("Thinking…",fontSize=14.sp,color=colors.onSurfaceVariant,modifier=Modifier.padding(vertical=3.dp))
+        else Text(text,fontSize=16.sp,lineHeight=25.sp,modifier=Modifier.fillMaxWidth().padding(start=1.dp))
+    }
+}
+
+private fun glassFill(dark:Boolean)=Brush.verticalGradient(
+    if(dark)listOf(Color(0xff252527),Color(0xff111113),Color(0xff171719))
+    else listOf(Color.White,Color(0xffF2F2F4),Color(0xffE9E9ED)))
+private fun glassEdge(dark:Boolean)=Brush.verticalGradient(
+    if(dark)listOf(Color.White.copy(alpha=0.26f),Color.White.copy(alpha=0.06f),Color.White.copy(alpha=0.15f))
+    else listOf(Color.White,Color(0xffD0D0D6),Color(0xffBEBEC6)))
+
+@Composable
+private fun GlassMark(dark:Boolean,modifier:Modifier=Modifier) {
+    Box(modifier.clip(CircleShape).background(glassFill(dark)).border(0.8.dp,glassEdge(dark),CircleShape),contentAlignment=Alignment.Center) {
+        Icon(Icons.Default.AutoAwesome,null,Modifier.fillMaxSize(0.50f),tint=if(dark)Color(0xffEEEEF0)else Color(0xff25252B))
+    }
+}
+
+@Composable
+private fun ThinkingGlow(motion:Boolean,modifier:Modifier=Modifier) {
+    // Read animated state only in the draw phase, not in the chat layout.
+    val phase:State<Float> = if(motion) {
+        val transition=rememberInfiniteTransition(label="Thinking shimmer")
+        transition.animateFloat(0f,1f,infiniteRepeatable(tween(1600,easing=LinearEasing),RepeatMode.Reverse),label="Shimmer")
+    } else remember {mutableStateOf(0.5f)}
+    Canvas(modifier.semantics {contentDescription="Processing"}) {
+        val p=phase.value
+        val x=size.width*(0.15f+0.7f*p)
+        val y=size.height*0.5f
+        val r=size.height*0.48f
+        drawRoundRect(Brush.horizontalGradient(listOf(Color(0xff638CF5).copy(alpha=0.14f),Color(0xffB289F9).copy(alpha=0.16f),Color(0xff6DE6DB).copy(alpha=0.08f))),cornerRadius=androidx.compose.ui.geometry.CornerRadius(r,r))
+        drawRoundRect(Brush.radialGradient(listOf(Color(0xffC4B7FF).copy(alpha=0.88f),Color(0xff7196FB).copy(alpha=0.46f),Color.Transparent),Offset(x,y),size.width*0.47f),cornerRadius=androidx.compose.ui.geometry.CornerRadius(r,r))
+    }
+}
+
+@Composable
+private fun GlassComposer(input:String,onInput:(String)->Unit,busy:Boolean,scanning:Boolean,attached:Boolean,dark:Boolean,motion:Boolean,onAttach:()->Unit,onVoice:()->Unit,onSend:()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    val shape=RoundedCornerShape(29.dp)
+    val canSend=(input.isNotBlank()||attached)&&!busy&&!scanning
+    Column(Modifier.fillMaxWidth().clip(shape).background(glassFill(dark)).border(1.dp,glassEdge(dark),shape).padding(horizontal=10.dp,vertical=7.dp)) {
+        BasicTextField(value=input,onValueChange=onInput,enabled=!busy,maxLines=5,
+            textStyle=TextStyle(color=colors.onSurface,fontSize=16.sp,lineHeight=23.sp),cursorBrush=SolidColor(colors.primary),
+            modifier=Modifier.fillMaxWidth().heightIn(min=38.dp).padding(horizontal=7.dp,vertical=7.dp),
+            decorationBox={inner->
+                Box {if(input.isEmpty())Text("Ask anything",fontSize=16.sp,color=colors.onSurfaceVariant);inner()}
+            })
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick=onAttach,enabled=!busy&&!scanning,modifier=Modifier.size(44.dp)) {Icon(Icons.Default.AddPhotoAlternate,"Attach image",Modifier.size(21.dp),tint=colors.onSurfaceVariant)}
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(43.dp).clip(CircleShape).background(if(dark)Color(0xff29292C) else Color(0xffE2E2E7)).border(0.7.dp,glassEdge(dark),CircleShape),contentAlignment=Alignment.Center) {
+                IconButton(onClick=onVoice,enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to V",Modifier.size(22.dp),tint=colors.onSurface)}
+            }
+            Spacer(Modifier.width(7.dp))
+            val sendColor by animateColorAsState(if(canSend) if(dark)Color(0xffF1F1F3)else Color(0xff202024) else if(dark)Color(0xff242426)else Color(0xffE1E1E5),animationSpec=tween(if(motion)180 else 0),label="Send color")
+            Box(Modifier.size(43.dp).clip(CircleShape).background(sendColor),contentAlignment=Alignment.Center) {
+                IconButton(onClick=onSend,enabled=canSend) {Icon(Icons.Default.ArrowUpward,"Send",Modifier.size(22.dp),tint=if(canSend)if(dark)Color.Black else Color.White else colors.onSurfaceVariant)}
+            }
+        }
+    }
+}
+
+internal fun quickGreeting(q:String):String? {
+    val normalized=q.trim().lowercase(java.util.Locale.ROOT).replace(Regex("[!?.,]+$"),"").replace('’','\'').trim()
+    return when(normalized) {
+        "hi","hey","hello","yo","hiya" -> "Hey! What can I help you with?"
+        "what's up","whats up","what is up","sup","wassup" -> "Hey! What's on your mind?"
+        "how are you","how's it going","hows it going" -> "I'm ready to help. How's it going with you?"
+        else -> null
     }
 }
