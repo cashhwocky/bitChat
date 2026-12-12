@@ -1,12 +1,12 @@
 name: Build and publish Android release
 on:
   push:
-    branches: [main]
+    branches: [experimental]
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: android-release
+  group: android-experimental-release
   cancel-in-progress: true
 jobs:
   build:
@@ -19,7 +19,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
@@ -32,16 +32,16 @@ jobs:
         run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
       - name: Prepare APK
         run: |
-          cp app/build/outputs/apk/release/app-release.apk bitChat-arm64.apk
-          sha256sum bitChat-arm64.apk > SHA256SUMS
+          cp app/build/outputs/apk/release/app-release.apk bitChat-preview-arm64.apk
+          sha256sum bitChat-preview-arm64.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: bitChat-release
           path: |
-            bitChat-arm64.apk
+            bitChat-preview-arm64.apk
             SHA256SUMS
-      - name: Publish latest release
+      - name: Publish experimental prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" bitChat-arm64.apk SHA256SUMS --title "bitChat 1.0.${GITHUB_RUN_NUMBER}" --notes "Offline Gemma chat for arm64 Android. Download a model and pass its inference test in Settings. Preview build signed with the runner's debug key; upgrades may require uninstalling prior previews." --latest
+          gh release create "v1.1-beta.${GITHUB_RUN_NUMBER}" --target "$GITHUB_SHA" bitChat-preview-arm64.apk SHA256SUMS --title "bitChat 1.1 beta ${GITHUB_RUN_NUMBER}" --notes "Experimental separate-package build. Gemma 4 E2B, optional public reference research, local notes, and document attachments. Models require device inference tests. No paid API or key. Preview signed with CI debug key." --prerelease --latest=false
