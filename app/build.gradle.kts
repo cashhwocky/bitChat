@@ -7,11 +7,11 @@ android {
     namespace = "com.bitdroid.chat"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.bitdroid.chat"
+        applicationId = "com.bitdroid.chat.preview"
         minSdk = 30
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionName = "1.1-beta." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes { release {
@@ -24,6 +24,7 @@ android {
     buildFeatures { compose = true }
 }
 dependencies {
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
@@ -37,5 +38,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }
