@@ -18,3 +18,6 @@ Model source: https://huggingface.co/MiCkSoftware/Gemma3-1B-IT-LiteRT. Gemma ter
 
 ## Arithmetic
 The built-in offline calculator handles numeric expressions, including parentheses, decimals and operator precedence. It bypasses the language model and is labeled Calculator. Algebra and general reasoning remain model-dependent. CI runs calculator regression tests before publishing.
+
+## Voice and image attachments
+Talk to V supports alternating speech turns with Android speech recognition and offline TTS voices. Compatible installed services are required; optional system recognition may use the internet. The microphone stops when the voice dialog closes or the activity backgrounds. Image attachments use bundled ML Kit Latin OCR and general image labels, not a multimodal LLM. Extracted text and labels are saved with chat history if enabled; original image pixels are not stored. No paid API required.

@@ -30,6 +30,9 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -98,6 +101,25 @@ fun ChatApp(context:Context) {
     var accepted by remember { mutableStateOf(store.prefs.getBoolean("terms",false)) }
     var saveHistory by remember { mutableStateOf(store.prefs.getBoolean("save",true)) }
     var input by remember { mutableStateOf("") }
+    var voiceOpen by remember { mutableStateOf(false) }
+    var allowSystemSpeech by remember { mutableStateOf(store.prefs.getBoolean("system_speech",false)) }
+    var attachment by remember { mutableStateOf<ImageEvidence?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanGeneration by remember { mutableIntStateOf(0) }
+    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null) {
+            val ticket=++scanGeneration
+            scanning=true;attachment=null;run {
+                scope.launch {
+                    val result=runCatching { ImageReader.read(context,uri) }
+                    if(ticket==scanGeneration) {
+                        attachment=result.getOrElse { ImageEvidence("",emptyList(),"Couldn't read this image. Try another picture.") }
+                        scanning=false
+                    }
+                }
+            }
+        }
+    }
     var busy by remember { mutableStateOf(false) }
     val live=remember { mutableStateOf("") }
     var generatingChat by remember { mutableStateOf<String?>(null) }
@@ -116,7 +138,7 @@ fun ChatApp(context:Context) {
     val dark=theme=="Dark" || (theme=="System" && isSystemInDarkTheme())
     fun persist(next:List<Chat>) {chats=next; if(saveHistory) store.save(next)}
     fun put(c:Chat) {persist(listOf(c)+chats.filterNot {it.id==c.id})}
-    fun newChat() {current=UUID.randomUUID().toString(); input=""; error=""; page="chat"}
+    fun newChat() {current=UUID.randomUUID().toString(); input=""; error=""; scanGeneration++; scanning=false;attachment=null;page="chat"}
     fun select(m:Model) {modelId=m.id; store.prefs.edit().putString("model",m.id).apply(); pick=false; error=""}
     fun install(m:Model) {
         if(!accepted || busy) return
@@ -128,18 +150,23 @@ fun ChatApp(context:Context) {
             finally {revision++; busy=false}
         }
     }
-    fun send() {
-        val q=input.trim()
-        if(q.isEmpty() || busy) return
-        val before=chat
-        val next=before.copy(title=if(before.messages.isEmpty()) q.take(48) else before.title,messages=before.messages+Message(true,q))
-        Calculator.answer(q)?.let { result ->
+    fun send(spoken:String?=null,onDone:((String?)->Unit)?=null) {
+        val evidence=if(spoken==null)attachment else null
+        val q=(spoken ?: input).trim().ifBlank { if(evidence!=null) "What can you read or identify in this image?" else "" }
+        if(q.isEmpty() || busy || scanning) {onDone?.invoke(null);return}
+        val before=chats.firstOrNull {it.id==current} ?: Chat(current)
+        val displayed=if(evidence==null)q else q+"\n\n[Image attachment · on-device analysis]\n"+evidence.summary()
+        val next=before.copy(title=if(before.messages.isEmpty()) q.take(48) else before.title,messages=before.messages+Message(true,displayed))
+        val calculated=if(evidence==null)Calculator.answer(q) else null
+        calculated?.let { result ->
             put(next.copy(messages=next.messages+Message(false,result,"Calculator")))
-            input=""; error=""
+            if(spoken==null)input=""
+            error="";onDone?.invoke(result)
             return
         }
-        if(!ready || !accepted) {page="settings"; return}
-        put(next); input=""; live.value=""; error=""; busy=true; status="Generating…"; generatingChat=next.id
+        if(!ready || !accepted) {page="settings";onDone?.invoke(null);return}
+        put(next); if(spoken==null) {input="";attachment=null}
+        live.value=""; error=""; busy=true; status="Generating…"; generatingChat=next.id
         scope.launch {
             val latest=AtomicReference("")
             val publisher=launch {
@@ -148,15 +175,17 @@ fun ChatApp(context:Context) {
                     delay(85)
                 }
             }
+            var completed:String?=null
             try {
-                val response=Brain.answer(context,model,q,before.messages) {chunk -> latest.set(chunk)}
+                val response=Brain.answer(context,model,q,before.messages,evidence?.summary()) {chunk -> latest.set(chunk)}
+                completed=response
                 // Apply to the originating conversation even if the user opens history.
                 chats.firstOrNull { it.id==next.id }?.let { saved ->
                     put(saved.copy(messages=saved.messages+Message(false,response,model.title)))
                 }
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {if(current==next.id)error=e.message ?: "Generation failed"}
-            finally {publisher.cancel(); busy=false; generatingChat=null; live.value=""; status=""}
+            finally {publisher.cancel(); busy=false; generatingChat=null; live.value=""; status="";onDone?.invoke(completed)}
         }
     }
     BackHandler(page!="chat") {page="chat"}
@@ -201,16 +230,33 @@ fun ChatApp(context:Context) {
                 if(page=="chat") Column(Modifier.imePadding().navigationBarsPadding().padding(12.dp)) {
                     if(!ready) TextButton(onClick={page="settings"},enabled=!busy) {Text("Set up your local AI")}
                     if(error.isNotBlank()) Text(error,color=palette.error,modifier=Modifier.padding(8.dp))
+                    if(scanning || attachment!=null) Surface(shape=RoundedCornerShape(18.dp),color=palette.surface,modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
+                        Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Icon(Icons.Default.Image,"Image attachment",tint=palette.primary)
+                            Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+                                Text(if(scanning)"Reading image…" else "Image attached",fontWeight=FontWeight.Medium)
+                                Text(if(scanning)"On-device analysis" else attachment?.summary()?.take(100).orEmpty(),fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick={scanGeneration++;scanning=false;attachment=null}){Icon(Icons.Default.Close,"Remove attachment")}
+                        }
+                    }
                     Surface(shape=RoundedCornerShape(28.dp),color=palette.surfaceVariant,
                         modifier=Modifier.fillMaxWidth().shadow(6.dp,RoundedCornerShape(28.dp)).border(1.dp,auroraBrush(motion && !busy && input.isNotBlank(),dark),RoundedCornerShape(28.dp))) {
-                        Row(Modifier.padding(8.dp),verticalAlignment=Alignment.Bottom) {
+                        Column(Modifier.padding(6.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
                             TextField(value=input,onValueChange={input=it},modifier=Modifier.weight(1f),placeholder={Text("Ask anything")},enabled=!busy,maxLines=5,
                                 colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,disabledContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
-                            val canSend=input.isNotBlank()&&!busy
+                        }
+                        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                            IconButton(onClick={imagePicker.launch("image/*")},enabled=!busy&&!scanning) {Icon(Icons.Default.AddPhotoAlternate,"Attach image")}
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick={if(ready && accepted)voiceOpen=true else page="settings"},enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to V",tint=palette.primary)}
+                            val canSend=(input.isNotBlank() || attachment!=null)&&!busy&&!scanning
                             Box(Modifier.size(48.dp).clip(RoundedCornerShape(22.dp)).background(if(canSend) auroraBrush(motion,dark) else Brush.linearGradient(listOf(palette.surface,palette.surface))),
                                 contentAlignment=Alignment.Center) {
                                 IconButton(onClick={send()},enabled=canSend) {Icon(Icons.Default.ArrowUpward,"Send",tint=if(canSend) Color(0xff101625) else palette.onSurfaceVariant)}
                             }
+                        }
                         }
                     }
                     Text("Runs on your device · AI can make mistakes",fontSize=11.sp,color=palette.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp))
@@ -226,7 +272,7 @@ fun ChatApp(context:Context) {
                     Spacer(Modifier.height(12.dp))
                     LazyColumn {
                         items(chats.filter{it.title.contains(search,true)||it.messages.any{m->m.text.contains(search,true)}},key={it.id}) {c->
-                            Row(Modifier.fillMaxWidth().clickable{current=c.id;page="chat";error=""}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().clickable{current=c.id;page="chat";error="";scanGeneration++;scanning=false;attachment=null;input=""}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Icon(Icons.Default.ChatBubbleOutline,null, tint=palette.primary)
                                 Column(Modifier.weight(1f).padding(start=12.dp)) {Text(c.title,fontWeight=FontWeight.Medium,maxLines=1);Text(c.messages.size.toString()+" messages",fontSize=12.sp,color=palette.onSurfaceVariant)}
                                 IconButton(onClick={rename=c;titleInput=c.title},enabled=!busy) {Icon(Icons.Default.Edit,"Rename")}
@@ -279,6 +325,13 @@ fun ChatApp(context:Context) {
                         Switch(checked=effects,onCheckedChange={effects=it;store.prefs.edit().putBoolean("effects",it).apply()})
                     }
                     Spacer(Modifier.height(24.dp))
+                    Text("Voice and images",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {Text("Allow system speech service");Text("Optional fallback if offline recognition is unavailable. Your Android speech provider may use the internet.",fontSize=12.sp,color=palette.onSurfaceVariant)}
+                        Switch(checked=allowSystemSpeech,onCheckedChange={allowSystemSpeech=it;store.prefs.edit().putBoolean("system_speech",it).apply()})
+                    }
+                    Text("Image reading uses local text recognition and object labels, not a full vision language model.",fontSize=13.sp,color=palette.onSurfaceVariant)
+                    Spacer(Modifier.height(24.dp))
                     Text("Privacy and history",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {Text("Save chat history");Text("Stored on this device only",fontSize=12.sp,color=palette.onSurfaceVariant)}
@@ -323,6 +376,7 @@ fun ChatApp(context:Context) {
             }
             }
         }
+        if(voiceOpen) VoiceDialog(allowSystemSpeech,motion,dark,onDismiss={voiceOpen=false},onQuestion={q,done->send(q,done)})
         if(pick) AlertDialog(onDismissRequest={pick=false},title={Text("Choose a model")},text={Column {
             Brain.models.forEach{m -> Row(Modifier.fillMaxWidth().clickable {if(Brain.ready(context,m))select(m) else {pick=false;page="settings"}}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(selected=m.id==modelId,onClick=null);Spacer(Modifier.width(10.dp));Column {Text(m.title);Text(if(Brain.ready(context,m)) "Tested on this device" else "Setup required",fontSize=12.sp)}}}
         }},confirmButton={TextButton(onClick={pick=false}){Text("Done")}})
@@ -366,7 +420,7 @@ private fun AuroraBackdrop(animated:Boolean,dark:Boolean,modifier:Modifier=Modif
 }
 
 @Composable
-private fun AuroraOrb(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
+internal fun AuroraOrb(animated:Boolean,dark:Boolean,modifier:Modifier=Modifier) {
     val phase=auroraPhase(animated,4200)
     val angle=phase*2.0*PI
     Canvas(modifier) {
