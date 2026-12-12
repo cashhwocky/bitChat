@@ -21,3 +21,6 @@ The built-in offline calculator handles numeric expressions, including parenthes
 
 ## Voice and image attachments
 Talk to V supports alternating speech turns with Android speech recognition and offline TTS voices. Compatible installed services are required; optional system recognition may use the internet. The microphone stops when the voice dialog closes or the activity backgrounds. Image attachments use bundled ML Kit Latin OCR and general image labels, not a multimodal LLM. Extracted text and labels are saved with chat history if enabled; original image pixels are not stored. No paid API required.
+
+## Vee system assistant
+Select bitChat under Android's default assistant apps. The ACTION_ASSIST activity uses the same local model and voice preferences, with a translucent glass panel, typed fallback and explicit phone actions. The old Vee recognition-service stub is deliberately not installed. Power-button gesture support depends on the ROM. Voice input still requires a functioning Android recognition provider and speech output requires an installed offline voice.

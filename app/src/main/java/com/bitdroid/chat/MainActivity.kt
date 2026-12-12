@@ -1,6 +1,9 @@
 package com.bitdroid.chat
 
 import android.os.Bundle
+import android.app.role.RoleManager
+import android.provider.Settings
+import android.widget.Toast
 import android.animation.ValueAnimator
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -99,9 +102,20 @@ fun ChatApp(context:Context) {
     val store=remember { Store(context) }
     val scope=rememberCoroutineScope()
     val clipboard=LocalClipboardManager.current
+    val roleLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    fun selectAssistant() {
+        val manager=context.getSystemService(RoleManager::class.java)
+        if(manager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT)==true && !manager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+            if(runCatching {roleLauncher.launch(manager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))}.isSuccess)return
+        }
+        for(action in listOf(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,Settings.ACTION_VOICE_INPUT_SETTINGS,Settings.ACTION_SETTINGS)) {
+            if(runCatching {context.startActivity(Intent(action))}.isSuccess)return
+        }
+        Toast.makeText(context,"Choose bitChat under Android default digital assistant apps.",Toast.LENGTH_LONG).show()
+    }
     var chats by remember { mutableStateOf(store.load()) }
     var current by remember { mutableStateOf(chats.firstOrNull()?.id ?: UUID.randomUUID().toString()) }
-    var page by remember { mutableStateOf("chat") }
+    var page by remember { mutableStateOf(if((context as? ComponentActivity)?.intent?.getBooleanExtra("settings_only",false)==true)"settings" else "chat") }
     var theme by remember { mutableStateOf(store.prefs.getString("theme","System") ?: "System") }
     var effects by remember { mutableStateOf(store.prefs.getBoolean("effects",true)) }
     val motion=effects && ValueAnimator.areAnimatorsEnabled()
@@ -168,7 +182,7 @@ fun ChatApp(context:Context) {
         val calculated=if(evidence==null)Calculator.answer(q) else null
         val greeting=if(evidence==null) quickGreeting(q) else null
         (calculated ?: greeting)?.let { result ->
-            put(next.copy(messages=next.messages+Message(false,result,if(calculated!=null)"Calculator" else "V · Quick reply")))
+            put(next.copy(messages=next.messages+Message(false,result,if(calculated!=null)"Calculator" else "Vee · Quick reply")))
             if(spoken==null)input=""
             error="";onDone?.invoke(result)
             return
@@ -309,6 +323,14 @@ fun ChatApp(context:Context) {
                         Switch(checked=effects,onCheckedChange={effects=it;store.prefs.edit().putBoolean("effects",it).apply()})
                     }
                     Spacer(Modifier.height(24.dp))
+                    Text("Vee assistant",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                    Surface(shape=RoundedCornerShape(22.dp),color=palette.surface,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Your phone's digital assistant",fontWeight=FontWeight.Medium)
+                            Text("Choose bitChat in Android's assistant settings. Use the power-button assistant gesture if supported by your ROM.",fontSize=13.sp,color=palette.onSurfaceVariant)
+                            Button(onClick={selectAssistant()},modifier=Modifier.padding(top=8.dp)){Text("Set as default assistant")}
+                        }
+                    }
                     Text("Voice and images",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {Text("Allow system speech service");Text("Optional fallback if offline recognition is unavailable. Your Android speech provider may use the internet.",fontSize=12.sp,color=palette.onSurfaceVariant)}
@@ -331,7 +353,7 @@ fun ChatApp(context:Context) {
                         GlassMark(dark,Modifier.size(76.dp))
                         Spacer(Modifier.height(18.dp))
                         Text("How can I help?",fontSize=30.sp,fontWeight=FontWeight.SemiBold,color=palette.onSurface)
-                        Text(if(ready) "Ask V anything." else "Set up Gemma to start chatting.",color=palette.onSurfaceVariant)
+                        Text(if(ready) "Ask Vee anything." else "Set up Gemma to start chatting.",color=palette.onSurfaceVariant)
                         Spacer(Modifier.height(20.dp))
                         listOf("Explain a concept","Help me write something","Brainstorm app ideas").forEach {suggestion->
                             OutlinedButton(onClick={input=suggestion},shape=RoundedCornerShape(20.dp)) {Text(suggestion)}
@@ -475,10 +497,10 @@ private fun StreamingMessage(live:State<String>,modelTitle:String,motion:Boolean
     }
 }
 
-private fun glassFill(dark:Boolean)=Brush.verticalGradient(
+internal fun glassFill(dark:Boolean)=Brush.verticalGradient(
     if(dark)listOf(Color(0xff252527),Color(0xff111113),Color(0xff171719))
     else listOf(Color.White,Color(0xffF2F2F4),Color(0xffE9E9ED)))
-private fun glassEdge(dark:Boolean)=Brush.verticalGradient(
+internal fun glassEdge(dark:Boolean)=Brush.verticalGradient(
     if(dark)listOf(Color.White.copy(alpha=0.26f),Color.White.copy(alpha=0.06f),Color.White.copy(alpha=0.15f))
     else listOf(Color.White,Color(0xffD0D0D6),Color(0xffBEBEC6)))
 
@@ -522,7 +544,7 @@ private fun GlassComposer(input:String,onInput:(String)->Unit,busy:Boolean,scann
             IconButton(onClick=onAttach,enabled=!busy&&!scanning,modifier=Modifier.size(44.dp)) {Icon(Icons.Default.AddPhotoAlternate,"Attach image",Modifier.size(21.dp),tint=colors.onSurfaceVariant)}
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(43.dp).clip(CircleShape).background(if(dark)Color(0xff29292C) else Color(0xffE2E2E7)).border(0.7.dp,glassEdge(dark),CircleShape),contentAlignment=Alignment.Center) {
-                IconButton(onClick=onVoice,enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to V",Modifier.size(22.dp),tint=colors.onSurface)}
+                IconButton(onClick=onVoice,enabled=!busy&&!scanning) {Icon(Icons.Default.GraphicEq,"Talk to Vee",Modifier.size(22.dp),tint=colors.onSurface)}
             }
             Spacer(Modifier.width(7.dp))
             val sendColor by animateColorAsState(if(canSend) if(dark)Color(0xffF1F1F3)else Color(0xff202024) else if(dark)Color(0xff242426)else Color(0xffE1E1E5),animationSpec=tween(if(motion)180 else 0),label="Send color")

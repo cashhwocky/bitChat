@@ -2,6 +2,15 @@ package com.bitdroid.chat
 
 import android.Manifest
 import android.content.Context
+import android.content.ComponentName
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.DialogProperties
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -34,14 +43,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.Locale
 
-/** Foreground-only alternating speech turns. Never records while V is speaking. */
+/** Foreground-only alternating speech turns. Never records while Vee is speaking. */
 @Composable
-internal fun VoiceDialog(allowSystemSpeech:Boolean,motion:Boolean,dark:Boolean,onDismiss:()->Unit,onQuestion:(String,(String?)->Unit)->Unit) {
+internal fun VoiceDialog(allowSystemSpeech:Boolean,motion:Boolean,dark:Boolean,onDismiss:()->Unit,onQuestion:(String,(String?)->Unit)->Unit,overlay:Boolean=false,onOpenChat:(()->Unit)?=null) {
     val context=LocalContext.current
     val question by rememberUpdatedState(onQuestion)
     val dismiss by rememberUpdatedState(onDismiss)
     var state by remember {mutableStateOf("Ready")}
     var transcript by remember {mutableStateOf("")}
+    var typed by remember {mutableStateOf("")}
     var reply by remember {mutableStateOf("")}
     var auto by remember {mutableStateOf(true)}
     val autoNow by rememberUpdatedState(auto)
@@ -59,31 +69,35 @@ internal fun VoiceDialog(allowSystemSpeech:Boolean,motion:Boolean,dark:Boolean,o
     LaunchedEffect(permission,controller) {
         if(permission)controller?.start()
     }
-    Dialog(onDismissRequest=onDismiss) {
-        Surface(shape=RoundedCornerShape(32.dp),color=MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+    Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=!overlay)) {
+        val shape=RoundedCornerShape(32.dp)
+        Box(Modifier.padding(horizontal=if(overlay)16.dp else 0.dp).widthIn(max=480.dp).fillMaxWidth().clip(shape).background(glassFill(dark)).border(1.dp,glassEdge(dark),shape)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=640.dp).verticalScroll(rememberScrollState()).padding(if(overlay)18.dp else 22.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Talk to V",fontWeight=FontWeight.SemiBold,fontSize=24.sp)
-                        Text("Voice conversation",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Talk to Vee",fontWeight=FontWeight.SemiBold,fontSize=24.sp)
+                        Text(if(overlay)"Phone assistant" else "Voice conversation",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick=onDismiss){Icon(Icons.Default.Close,"End voice session")}
                 }
                 Spacer(Modifier.height(24.dp))
-                AuroraOrb(motion,dark,Modifier.size(146.dp))
+                AuroraOrb(motion && (state=="Listening…"||state=="Thinking…"||state=="Speaking…"),dark,Modifier.size(if(overlay)100.dp else 130.dp))
                 Spacer(Modifier.height(18.dp))
                 Text(state,fontSize=18.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
                 if(transcript.isNotBlank())Text("You: "+transcript.take(400),Modifier.padding(top=12.dp),textAlign=TextAlign.Center)
                 if(reply.isNotBlank())Text(reply.take(600),Modifier.padding(top=12.dp),textAlign=TextAlign.Center,maxLines=8)
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(typed,{typed=it},placeholder={Text("Ask Vee")},modifier=Modifier.fillMaxWidth(),maxLines=3,shape=RoundedCornerShape(22.dp),
+                    trailingIcon={IconButton(onClick={val q=typed.trim();if(q.isNotEmpty()){typed="";controller?.submit(q,false)}},enabled=typed.isNotBlank()&&state!="Thinking…"){Icon(Icons.Default.ArrowUpward,"Send question")}})
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Text("Hands-free turns",Modifier.weight(1f))
                     Switch(checked=auto,onCheckedChange={auto=it})
                 }
-                Button(onClick={if(!permission)perm.launch(Manifest.permission.RECORD_AUDIO) else controller?.start()},enabled=state!="Listening…"&&state!="Thinking…"&&state!="Speaking…",modifier=Modifier.fillMaxWidth()) {
+                Button(onClick={if(!permission)perm.launch(Manifest.permission.RECORD_AUDIO) else controller?.start()},enabled=state!="Listening…"&&state!="Finishing…"&&state!="Thinking…"&&state!="Speaking…",modifier=Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Mic,null);Spacer(Modifier.width(8.dp));Text(if(permission)"Speak" else "Enable microphone")
                 }
                 OutlinedButton(onClick={controller?.stopTurn()},enabled=state=="Listening…"||state=="Speaking…",modifier=Modifier.fillMaxWidth()) {Text("Pause")}
+                if(onOpenChat!=null) TextButton(onClick=onOpenChat){Text("Open bitChat")}
                 TextButton(onClick=onDismiss){Text("End conversation")}
                 Text("Speech needs a compatible Android recognition service and installed voice. "+if(allowSystemSpeech)"System recognition may use the internet." else "Offline speech only.",fontSize=11.sp,textAlign=TextAlign.Center)
             }
@@ -102,6 +116,22 @@ private class VoiceController(
     private var speaking=false
     private var paused=false
     private var recognizer:SpeechRecognizer?=null
+    private var serial=0
+    private var tried=0
+    private var offlineAvailable=false
+    private var providers:List<ComponentName> = emptyList()
+    private fun releaseRecognizer() {
+        serial++
+        recognizer?.runCatching {cancel();destroy()}
+        recognizer=null
+    }
+    private fun availableProviders():List<ComponentName> {
+        val preferred=runCatching {Settings.Secure.getString(context.contentResolver,"voice_recognition_service")}.getOrNull()
+        return context.packageManager.queryIntentServices(Intent("android.speech.RecognitionService"),0)
+            .map{ComponentName(it.serviceInfo.packageName,it.serviceInfo.name)}
+            .filter{it.packageName!=context.packageName && it.packageName!="com.bitdroid.vee"}
+            .distinct().sortedByDescending{it.flattenToString()==preferred||it.flattenToShortString()==preferred}
+    }
     private var tts:TextToSpeech?=null
     private var ttsReady=false
     init {
@@ -125,44 +155,79 @@ private class VoiceController(
         if(closed||listening||waiting||speaking)return
         paused=false
         if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){state("Microphone permission needed");return}
+        offlineAvailable=Build.VERSION.SDK_INT>=31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        providers=if(allowSystem)runCatching{availableProviders()}.getOrDefault(emptyList()) else emptyList()
+        tried=0
+        attempt()
+    }
+    private fun attempt() {
+        if(closed||paused||waiting||speaking)return
+        releaseRecognizer()
+        val useOffline=offlineAvailable&&tried==0
+        val index=tried-(if(offlineAvailable)1 else 0)
+        if(!useOffline && index !in providers.indices) {
+            listening=false
+            state(if(allowSystem)"No working speech provider · type instead" else "Offline speech unavailable · type or enable fallback")
+            return
+        }
+        tried++
+        val id=serial
         try {
-            if(recognizer==null) {
-                val offline=Build.VERSION.SDK_INT>=31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-                recognizer=when {
-                    offline->SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    allowSystem&&SpeechRecognizer.isRecognitionAvailable(context)->SpeechRecognizer.createSpeechRecognizer(context)
-                    else->{state("Offline speech unavailable · check settings");return}
+            val r=if(useOffline && Build.VERSION.SDK_INT>=31)SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                  else SpeechRecognizer.createSpeechRecognizer(context,providers[index])
+            recognizer=r
+            r.setRecognitionListener(object:RecognitionListener{
+                override fun onReadyForSpeech(params:Bundle?){}
+                override fun onBeginningOfSpeech(){}
+                override fun onRmsChanged(rmsdB:Float){}
+                override fun onBufferReceived(buffer:ByteArray?){}
+                override fun onEndOfSpeech(){if(!closed&&listening&&id==serial)state("Finishing…")}
+                override fun onError(error:Int){
+                    if(closed||!listening||id!=serial)return
+                    listening=false
+                    releaseRecognizer()
+                    when(error) {
+                        SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT->state("Didn't catch that · tap Speak")
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS->state("Microphone permission needed")
+                        else->{state("Trying another speech provider…");handler.postDelayed({if(!closed&&!paused&&id+1==serial)attempt()},400)}
+                    }
                 }
-                recognizer?.setRecognitionListener(object:RecognitionListener{
-                    override fun onReadyForSpeech(params:Bundle?){}
-                    override fun onBeginningOfSpeech(){}
-                    override fun onRmsChanged(rmsdB:Float){}
-                    override fun onBufferReceived(buffer:ByteArray?){}
-                    override fun onEndOfSpeech(){if(!closed&&listening)state("Finishing…")}
-                    override fun onError(error:Int){
-                        if(closed||!listening)return
-                        listening=false
-                        state(when(error){SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT->"Didn't catch that · tap Speak";SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS->"Microphone permission needed";else->"Speech service error "+error+" · tap Speak"})
-                    }
-                    override fun onResults(results:Bundle?){
-                        if(closed||!listening)return
-                        listening=false
-                        val text=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                        if(text.isBlank()){state("Didn't catch that · tap Speak");return}
-                        transcript(text);reply("");waiting=true;state("Thinking…")
-                        question(text){answer->
-                            if(!closed){waiting=false;if(answer.isNullOrBlank())state("Couldn't answer · tap Speak")else{reply(answer);speak(answer)}}
-                        }
-                    }
-                    override fun onPartialResults(partialResults:Bundle?){if(!closed&&listening)partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(transcript)}
-                    override fun onEvent(eventType:Int,params:Bundle?){}
-                })
+                override fun onResults(results:Bundle?){
+                    if(closed||!listening||id!=serial)return
+                    listening=false
+                    val text=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    releaseRecognizer()
+                    if(text.isBlank()){state("Didn't catch that · tap Speak");return}
+                    submit(text,true)
+                }
+                override fun onPartialResults(partialResults:Bundle?){if(!closed&&listening&&id==serial)partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(transcript)}
+                override fun onEvent(eventType:Int,params:Bundle?){}
+            })
+            val intent=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE,Locale.getDefault().toLanguageTag())
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,useOffline)
+            listening=true;transcript("");state("Listening…");r.startListening(intent)
+        } catch(e:Exception){
+            listening=false;releaseRecognizer()
+            val retry=serial
+            handler.postDelayed({if(!closed&&!paused&&retry==serial)attempt()},400)
+        }
+    }
+    fun submit(text:String,spoken:Boolean) {
+        if(closed||waiting||text.isBlank())return
+        paused=!spoken
+        listening=false; speaking=false
+        releaseRecognizer();tts?.stop()
+        transcript(text);reply("");waiting=true;state("Thinking…")
+        question(text){answer->
+            if(!closed){waiting=false
+                if(answer.isNullOrBlank())state("Couldn't answer · try again")
+                else {reply(answer);if(spoken)speak(answer) else state("Ready")}
             }
-            val intent=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true).putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
-                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
-            listening=true;transcript("");state("Listening…");recognizer?.startListening(intent)
-        } catch(e:Exception){listening=false;state("Speech unavailable · tap Speak to retry")}
+        }
     }
     private fun speak(text:String){
         if(closed)return
@@ -179,12 +244,12 @@ private class VoiceController(
     fun stopTurn(){
         if(closed)return
         paused=true;listening=false;speaking=false
-        recognizer?.cancel();tts?.stop();state("Paused")
+        releaseRecognizer();tts?.stop();state("Paused")
     }
     fun close(){
         if(closed)return
         closed=true;handler.removeCallbacksAndMessages(null)
-        recognizer?.cancel();recognizer?.destroy();recognizer=null
+        releaseRecognizer()
         tts?.stop();tts?.shutdown();tts=null
     }
 }
